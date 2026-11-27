@@ -29,7 +29,6 @@ target_local/
 # =========================
 # IDE / Editor files
 # =========================
-.vscode/
 .idea/
 *.swp
 *.swo
@@ -51,3 +50,5 @@ issue*.json
 pr_data.json
 pr_response.json
 
+config.bat
+node_modules
