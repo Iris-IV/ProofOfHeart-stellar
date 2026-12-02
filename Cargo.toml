@@ -16,12 +16,12 @@ crate-type = ["cdylib", "rlib"]
 testutils = ["soroban-sdk/testutils"]
 
 [dependencies]
-soroban-sdk = { version = "=22.0.11" }
+soroban-sdk = { version = "=30.0.0" }
 
 [dev-dependencies]
 derive_arbitrary = "=1.3.2"
 proptest = "1"
-soroban-sdk = { version = "22.0.11", features = ["testutils"] }
+soroban-sdk = { version = "30.0.0", features = ["testutils"] }
 
 [patch.crates-io]
 # ethnum is vendored with the upstream fix from ethnum v1.5.3 (a transmute size mismatch with
