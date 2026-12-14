@@ -1,7 +1,7 @@
-## Auto-review smoke note
+# Auto-review note
 
-Adds a short note documenting how the automated reviewer checks linked issues.
+The Auto Review workflow validates the linked issue and the PR diff.
 
-- confirms the review pipeline handles a small documentation change
-- keeps behavior unchanged
-- verifies the resume_campaign checklist flow
+- checklist for resume_campaign reachability (upstream issue #1681)
+- smoke test of the review pipeline
+- updated by the documentation PR
