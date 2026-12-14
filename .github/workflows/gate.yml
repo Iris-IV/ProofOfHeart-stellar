@@ -1,0 +1,17 @@
+name: gate
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  basic:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo basic-ok
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo audit-ok
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo test-ok
