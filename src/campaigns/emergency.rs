@@ -162,6 +162,57 @@ pub(crate) fn cancel_emergency_withdrawal(
     Ok(())
 }
 
+/// Escrow still held for a campaign: the effective amount raised, less what
+/// milestone claims have already paid out (#1479).
+fn remaining_escrow(env: &Env, campaign: &crate::types::Campaign, campaign_id: u32) -> Result<i128, Error> {
+    let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
+    let mut claimed_total: i128 = 0;
+    for ms in milestones.iter() {
+        if crate::storage::is_milestone_claimed(env, campaign_id, ms.id) {
+            // claimed = effective_amount_raised * payout_bps / 10_000
+            let payout = campaign
+                .effective_amount_raised
+                .checked_mul(ms.payout_bps as i128)
+                .ok_or(Error::Overflow)?
+                .checked_div(10_000)
+                .ok_or(Error::Overflow)?;
+            claimed_total = claimed_total.checked_add(payout).ok_or(Error::Overflow)?;
+        }
+    }
+    campaign
+        .effective_amount_raised
+        .checked_sub(claimed_total)
+        .ok_or(Error::Overflow)
+}
+
+/// Removes an emergency-withdrawal proposal that can no longer be executed (#1491).
+///
+/// Only a proposal whose campaign is cancelled, already withdrawn, or has nothing
+/// left in escrow is cleared. Anything else is refused and kept. Returns `Ok`, so
+/// the removal persists. The cleanup lives in its own entrypoint because a call that
+/// returns `Err` has all its writes reverted.
+pub(crate) fn clear_stale_emergency_withdrawal(
+    env: &Env,
+    admin: Address,
+    campaign_id: u32,
+) -> Result<(), Error> {
+    assert_admin(env, &admin)?;
+    if get_emergency_withdrawal(env, campaign_id).is_none() {
+        return Err(Error::ValidationFailed);
+    }
+    let campaign = get_campaign_or_error(env, campaign_id)?;
+    let stale = campaign.is_cancelled()
+        || campaign.funds_withdrawn()
+        || remaining_escrow(env, &campaign, campaign_id)? <= 0;
+    if !stale {
+        return Err(Error::ValidationFailed);
+    }
+    remove_emergency_withdrawal(env, campaign_id);
+    env.events()
+        .publish(("emergency_withdrawal_cleared", campaign_id), ());
+    Ok(())
+}
+
 /// Executes a pending emergency withdrawal once its timelock has elapsed,
 /// transferring the campaign's escrowed principal to the recipient recorded
 /// at proposal time (#802).
@@ -176,9 +227,10 @@ pub(crate) fn cancel_emergency_withdrawal(
 ///   elapsed.
 /// * `CampaignNotFound` — the campaign disappeared (should not happen).
 /// * `CampaignNotActive` / `FundsAlreadyWithdrawn` — the campaign reached a
-///   terminal state after the proposal; the stale proposal is cleared.
-/// * `NoFundsToWithdraw` — nothing left to recover; the stale proposal is
-///   cleared.
+///   terminal state after the proposal. Use `clear_stale_emergency_withdrawal`
+///   to remove the proposal.
+/// * `NoFundsToWithdraw` — nothing left to recover. Use
+///   `clear_stale_emergency_withdrawal` to remove the proposal.
 pub(crate) fn execute_emergency_withdrawal(
     env: &Env,
     admin: Address,
@@ -194,43 +246,18 @@ pub(crate) fn execute_emergency_withdrawal(
 
     let mut campaign = get_campaign_or_error(env, campaign_id)?;
 
-    // The campaign could have been cancelled or withdrawn during the timelock
-    // window (e.g. a rescued creator key withdrew normally). Clear the now
-    // meaningless proposal rather than leaving it dangling.
+    // A cancelled or already-withdrawn campaign cannot be executed. The stale
+    // proposal is removed by `clear_stale_emergency_withdrawal`. Removing it here
+    // would be pointless: this call returns Err, and Soroban reverts its writes (#1491).
     if campaign.is_cancelled() {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::CampaignNotActive);
     }
     if campaign.funds_withdrawn() {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::FundsAlreadyWithdrawn);
     }
 
-    // Calculate how much has already been claimed via milestones (#1479).
-    // The emergency withdrawal can only transfer funds that remain in escrow.
-    let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
-    let mut claimed_total: i128 = 0;
-    for ms in milestones.iter() {
-        if crate::storage::is_milestone_claimed(env, campaign_id, ms.id) {
-            // claimed = effective_amount_raised * payout_bps / 10_000
-            let payout = campaign
-                .effective_amount_raised
-                .checked_mul(ms.payout_bps as i128)
-                .ok_or(Error::Overflow)?
-                .checked_div(10_000)
-                .ok_or(Error::Overflow)?;
-            claimed_total = claimed_total.checked_add(payout).ok_or(Error::Overflow)?;
-        }
-    }
-
-    // Remaining escrow = effective_amount_raised - claimed_total
-    let amount = campaign
-        .effective_amount_raised
-        .checked_sub(claimed_total)
-        .ok_or(Error::Overflow)?;
-
+    let amount = remaining_escrow(env, &campaign, campaign_id)?;
     if amount <= 0 {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::NoFundsToWithdraw);
     }
 

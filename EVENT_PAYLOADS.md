@@ -562,13 +562,33 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 
 ---
 
-### `cancellation_penalty_collected`
+### `cancellation_penalty_owed`
 
 | Field  | Value |
 |--------|-------|
-| Topics | `("cancellation_penalty_collected", campaign_id: u32)` |
-| Data   | `penalty: i128` |
-| Source | `src/campaigns/cancel.rs` — `cancel_campaign()` (#1052) |
+| Topics | `("cancellation_penalty_owed", campaign_id: u32)` |
+| Data   | `penalty: i128` (added to the creator's debt in the campaign's token) |
+| Source | `src/campaigns/cancel.rs` — `cancel_campaign()` (#1052, #1495) |
+
+---
+
+### `cancellation_penalty_settled`
+
+| Field  | Value |
+|--------|-------|
+| Topics | `("cancellation_penalty_settled", creator: Address)` |
+| Data   | `paid: i128` |
+| Source | `src/campaigns/cancel.rs` — `settle_penalty_debt()` (#1495) |
+
+---
+
+### `emergency_withdrawal_cleared`
+
+| Field  | Value |
+|--------|-------|
+| Topics | `("emergency_withdrawal_cleared", campaign_id: u32)` |
+| Data   | `()` |
+| Source | `src/campaigns/emergency.rs` — `clear_stale_emergency_withdrawal()` (#1491) |
 
 ---
 

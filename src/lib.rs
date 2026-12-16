@@ -250,6 +250,23 @@ impl ProofOfHeart {
         campaigns::emergency::execute_emergency_withdrawal(&env, admin, campaign_id)
     }
 
+    /// Admin: removes an emergency-withdrawal proposal that can no longer be
+    /// executed (campaign cancelled, already withdrawn, or nothing left in escrow).
+    /// Returns `Ok` after removing it, so the cleanup persists (#1491). Admin only.
+    pub fn clear_stale_emergency_withdrawal(
+        env: Env,
+        admin: Address,
+        campaign_id: u32,
+    ) -> Result<(), Error> {
+        campaigns::emergency::clear_stale_emergency_withdrawal(&env, admin, campaign_id)
+    }
+
+    /// Pays down the cancellation penalty the creator owes in `token`, from the
+    /// creator's wallet and up to its balance (#1495). Returns the amount paid.
+    pub fn settle_penalty_debt(env: Env, creator: Address, token: Address) -> Result<i128, Error> {
+        campaigns::cancel::settle_penalty_debt(&env, creator, token)
+    }
+
     /// The pending emergency withdrawal for a campaign (recipient and the
     /// timestamp it becomes executable), or `None` (#802).
     pub fn get_emergency_withdrawal(env: Env, campaign_id: u32) -> Option<EmergencyWithdrawal> {

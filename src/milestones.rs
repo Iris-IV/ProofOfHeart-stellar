@@ -416,7 +416,10 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         decrement_active_campaign_count(env);
     }
 
-    let admin_addr = get_admin(env);
+    // Same recipient as `withdraw_funds`: the one snapshotted on first contribution, so an
+    // admin change between funding and claims cannot redirect fees (#1496).
+    let admin_addr =
+        crate::storage::get_campaign_fee_recipient(env, campaign_id).unwrap_or_else(|| get_admin(env));
     let client = crate::lifecycle::campaign_token_client(env, campaign_id);
     if fee_claim > 0 {
         client.transfer(&env.current_contract_address(), &admin_addr, &fee_claim);
