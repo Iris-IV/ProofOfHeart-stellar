@@ -810,3 +810,69 @@ fn test_clear_saved_campaigns_does_not_affect_other_users() {
     assert_eq!(saved2.get(0).unwrap(), id1);
     assert_eq!(saved2.get(1).unwrap(), id2);
 }
+
+// ── #1510: batch_save_campaigns must honour MAX_BOOKMARKS_PER_WALLET ─────────
+
+/// A single batch larger than the cap is rejected with `BookmarkLimitReached`
+/// and nothing is written, even when every id is a real campaign.
+#[test]
+fn test_batch_save_campaigns_over_limit_from_empty_fails() {
+    use crate::constants::MAX_BOOKMARKS_PER_WALLET;
+    let (env, _admin, creator, contributor1, _c2, _token, _token_admin, client) = setup_env();
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    for _ in 0..(MAX_BOOKMARKS_PER_WALLET + 1) {
+        ids.push_back(bookmark_test_campaign(&env, &creator, &client));
+    }
+
+    let result = client.try_batch_save_campaigns(&contributor1, &ids);
+    assert_eq!(result, Err(Ok(Error::BookmarkLimitReached)));
+    assert_eq!(client.get_saved_campaigns_count(&contributor1), 0);
+}
+
+/// Existing bookmarks count toward the cap: a batch that would push the list
+/// past the limit reverts atomically and leaves the existing list intact.
+#[test]
+fn test_batch_save_campaigns_existing_plus_batch_over_limit_fails() {
+    use crate::constants::MAX_BOOKMARKS_PER_WALLET;
+    let (env, _admin, creator, contributor1, _c2, _token, _token_admin, client) = setup_env();
+
+    let mut existing = soroban_sdk::Vec::new(&env);
+    for _ in 0..(MAX_BOOKMARKS_PER_WALLET - 1) {
+        let id = bookmark_test_campaign(&env, &creator, &client);
+        client.save_campaign(&contributor1, &id);
+        existing.push_back(id);
+    }
+
+    let extra1 = bookmark_test_campaign(&env, &creator, &client);
+    let extra2 = bookmark_test_campaign(&env, &creator, &client);
+    let result =
+        client.try_batch_save_campaigns(&contributor1, &soroban_sdk::vec![&env, extra1, extra2]);
+    assert_eq!(result, Err(Ok(Error::BookmarkLimitReached)));
+    assert_eq!(client.get_saved_campaigns(&contributor1), existing);
+}
+
+/// A batch that lands exactly on the cap is still allowed.
+#[test]
+fn test_batch_save_campaigns_exactly_at_limit_succeeds() {
+    use crate::constants::MAX_BOOKMARKS_PER_WALLET;
+    let (env, _admin, creator, contributor1, _c2, _token, _token_admin, client) = setup_env();
+
+    let first = bookmark_test_campaign(&env, &creator, &client);
+    client.save_campaign(&contributor1, &first);
+
+    let mut ids = soroban_sdk::Vec::new(&env);
+    for _ in 0..(MAX_BOOKMARKS_PER_WALLET - 1) {
+        ids.push_back(bookmark_test_campaign(&env, &creator, &client));
+    }
+    client.batch_save_campaigns(&contributor1, &ids);
+    assert_eq!(
+        client.get_saved_campaigns_count(&contributor1),
+        MAX_BOOKMARKS_PER_WALLET
+    );
+
+    // The list is now full, so even a one-id batch is rejected.
+    let one_more = bookmark_test_campaign(&env, &creator, &client);
+    let result = client.try_batch_save_campaigns(&contributor1, &soroban_sdk::vec![&env, one_more]);
+    assert_eq!(result, Err(Ok(Error::BookmarkLimitReached)));
+}

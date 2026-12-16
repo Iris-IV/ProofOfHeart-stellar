@@ -95,10 +95,22 @@ pub fn remove_saved_campaign(env: &Env, user: Address, campaign_id: u32) -> Resu
 /// The batch is atomic: if any campaign doesn't exist or is already
 /// bookmarked, the entire call reverts. Emits one `campaign_bookmarked` event
 /// per successfully saved id, matching `save_campaign`.
+///
+/// Enforces the same `MAX_BOOKMARKS_PER_WALLET` cap as `save_campaign`: if
+/// the existing list plus the batch would exceed it, the call fails with
+/// `BookmarkLimitReached` before any id is validated or written (#1510).
 pub fn batch_save_campaigns(env: &Env, user: Address, campaign_ids: Vec<u32>) -> Result<(), Error> {
     user.require_auth();
 
     let mut saved = get_saved_campaigns(env, &user);
+    let total = saved
+        .len()
+        .checked_add(campaign_ids.len())
+        .ok_or(Error::BookmarkLimitReached)?;
+    if total > MAX_BOOKMARKS_PER_WALLET {
+        return Err(Error::BookmarkLimitReached);
+    }
+
     for campaign_id in campaign_ids.iter() {
         // Ensure the campaign actually exists before letting it be bookmarked.
         get_campaign_or_error(env, campaign_id)?;
