@@ -33,6 +33,17 @@ fn test_update_platform_fee() {
 
 // ── Admin transfer (two-step) ──────────────────────────────────────────
 
+// After creating an unverified campaign with your usual setup:
+let campaign = client.get_campaign(&campaign_id);
+env.ledger().with_mut(|l| l.timestamp = campaign.deadline + 1);
+
+let before = client.get_verified_campaign_count();
+assert_eq!(
+    client.try_verify_campaign(&campaign_id),
+    Err(Ok(Error::DeadlinePassed))
+);
+assert_eq!(client.get_verified_campaign_count(), before);
+
 #[test]
 fn test_admin_transfer_happy_path() {
     let (env, admin, _creator, _contributor1, _contributor2, _token, _token_admin, client) =
