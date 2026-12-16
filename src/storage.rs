@@ -85,6 +85,10 @@ pub enum DataKey {
     ContributorCount(u32),
     /// Per-category maximum duration cap in days, keyed by category discriminant.
     CategoryDurationCap(u32),
+    /// The largest current contributor for a campaign: (address, amount).
+    TopContributor(u32),
+    /// Campaign IDs saved (bookmarked) by a wallet, in insertion order.
+    SavedCampaigns(Address),
 }
 
 // ── Campaign ──────────────────────────────────────────────────────────────────
@@ -651,4 +655,72 @@ pub fn get_category_duration_cap(env: &Env, category: Category) -> Option<u64> {
 pub fn set_category_duration_cap(env: &Env, category: Category, max_days: u64) {
     let key = DataKey::CategoryDurationCap(category as u32);
     env.storage().instance().set(&key, &max_days);
+}
+
+// ── Top contributor ───────────────────────────────────────────────────────────
+
+/// Returns the stored top contributor `(address, current contribution)` for a campaign.
+pub fn get_top_contributor(env: &Env, campaign_id: u32) -> Option<(Address, i128)> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::TopContributor(campaign_id))
+}
+
+/// Stores the top contributor and extends the entry's TTL.
+pub fn set_top_contributor(env: &Env, campaign_id: u32, contributor: &Address, amount: i128) {
+    let key = DataKey::TopContributor(campaign_id);
+    env.storage()
+        .persistent()
+        .set(&key, &(contributor.clone(), amount));
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, BUMP_THRESHOLD, BUMP_AMOUNT);
+}
+
+/// Clears the top contributor record (used when the recorded contributor refunds).
+pub fn remove_top_contributor(env: &Env, campaign_id: u32) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::TopContributor(campaign_id));
+}
+
+/// Records `contributor` as top contributor when its (current) contribution is
+/// strictly larger than the stored one. Ties keep the incumbent so the value is
+/// stable across equal contributions.
+pub fn maybe_promote_top_contributor(
+    env: &Env,
+    campaign_id: u32,
+    contributor: &Address,
+    amount: i128,
+) {
+    let should_set = match get_top_contributor(env, campaign_id) {
+        None => amount > 0,
+        Some((top, top_amount)) => {
+            amount > top_amount || (top == *contributor && amount != top_amount)
+        }
+    };
+    if should_set {
+        set_top_contributor(env, campaign_id, contributor, amount);
+    }
+}
+
+// ── Bookmarks ─────────────────────────────────────────────────────────────────
+
+/// Returns a wallet's raw saved-campaign IDs, including ids whose campaigns
+/// have since been cancelled or removed. Callers use this for lazy pruning.
+pub fn get_saved_campaign_ids(env: &Env, wallet: &Address) -> Vec<u32> {
+    let key = DataKey::SavedCampaigns(wallet.clone());
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Vec::new(env))
+}
+
+/// Stores a wallet's saved-campaign IDs and extends the entry's TTL.
+pub fn set_saved_campaign_ids(env: &Env, wallet: &Address, ids: &Vec<u32>) {
+    let key = DataKey::SavedCampaigns(wallet.clone());
+    env.storage().persistent().set(&key, ids);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, BUMP_THRESHOLD, BUMP_AMOUNT);
 }

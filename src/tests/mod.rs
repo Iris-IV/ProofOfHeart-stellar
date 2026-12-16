@@ -1,6 +1,8 @@
 pub(crate) mod helpers;
 
 mod test_admin;
+mod test_bookmarks;
+mod test_capacity_and_batch;
 mod test_campaign_create;
 mod test_campaign_update;
 mod test_contribute;
@@ -14,6 +16,8 @@ mod test_refund;
 mod test_refund_edge;
 mod test_revenue;
 mod test_revenue_deposit;
+mod test_top_contributor;
+mod test_creator_voting;
 mod test_voting;
 mod test_voting_verify;
 mod test_withdraw;

@@ -138,7 +138,9 @@ fn test_revenue_lifecycle_e2e() {
     client.contribute(&campaign_id, &contributor2, &2500);
 
     let campaign = client.get_campaign(&campaign_id);
-    assert_eq!(campaign.amount_raised, 6500);
+    // The second contribution is clamped to the remaining goal capacity.
+    assert_eq!(client.get_contribution(&campaign_id, &contributor2), 2000);
+    assert_eq!(campaign.amount_raised, 6000);
     assert!(campaign.amount_raised >= campaign.funding_goal);
 
     client.withdraw_funds(&campaign_id);

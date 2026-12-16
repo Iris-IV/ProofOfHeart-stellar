@@ -2128,15 +2128,15 @@ fn test_revenue_lifecycle_e2e() {
     client.contribute(&campaign_id, &contributor2, &2500);
     assert_eq!(
         client.get_contribution(&campaign_id, &contributor2),
-        2500,
-        "contributor2 contribution should be 2500"
+        2000,
+        "contributor2 contribution should be clamped to remaining capacity"
     );
 
-    // Verify campaign reached funding goal
+    // Verify campaign reached funding goal without overshooting it
     let campaign = client.get_campaign(&campaign_id);
     assert_eq!(
-        campaign.amount_raised, 6500,
-        "amount_raised should equal sum of contributions"
+        campaign.amount_raised, 6000,
+        "amount_raised should never exceed the funding goal"
     );
     assert!(campaign.amount_raised >= campaign.funding_goal);
 

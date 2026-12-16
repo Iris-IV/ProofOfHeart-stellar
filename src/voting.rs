@@ -46,6 +46,12 @@ pub fn cast_vote(env: &Env, campaign_id: u32, voter: Address, approve: bool) -> 
     voter.require_auth();
 
     let campaign = get_campaign_or_error(env, campaign_id)?;
+    // The creator must never be able to verify their own campaign, directly
+    // as a voter or indirectly via a delegate: the creator check is applied to
+    // the effective voter for every vote path.
+    if voter == campaign.creator {
+        return Err(Error::NotAuthorized);
+    }
     require_active_campaign(&campaign)?;
     if env.ledger().timestamp() > campaign.deadline {
         return Err(Error::CampaignNotActive);

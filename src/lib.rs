@@ -22,6 +22,8 @@ const REVENUE_SHARE_MAX_BPS: u32 = 5000; // 50%
 const AUTO_PAUSE_SINGLE_CONTRIBUTION_BPS_THRESHOLD: i128 = 20000; // 200%
 const AUTO_PAUSE_BURST_THRESHOLD: u32 = 10;
 const LIST_MAX_LIMIT: u32 = 50;
+/// Maximum number of live campaign bookmarks a wallet may hold.
+const MAX_BOOKMARKS_PER_WALLET: u32 = 50;
 
 mod errors;
 mod storage;
@@ -96,6 +98,171 @@ fn calculate_deadline(current_time: u64, duration_days: u64) -> Result<u64, Erro
     current_time
         .checked_add(seconds_in_duration)
         .ok_or(Error::ValidationFailed)
+}
+
+/// Outcome of applying the funding-goal capacity rule to a requested amount.
+struct ContributionCapacity {
+    /// Amount that is actually credited to the campaign.
+    accepted: i128,
+    /// Amount that is not accepted and is returned to the contributor.
+    refund: i128,
+}
+
+/// The single capacity rule shared by every contribution path.
+///
+/// A campaign that has already met its goal accepts nothing and reports
+/// `FundingGoalReached`. Otherwise only the remaining capacity is accepted and
+/// the surplus is reported as a refund so callers can reduce their transfers.
+fn contribution_capacity(campaign: &Campaign, amount: i128) -> Result<ContributionCapacity, Error> {
+    let remaining = campaign.funding_goal - campaign.amount_raised;
+    if remaining <= 0 {
+        return Err(Error::FundingGoalReached);
+    }
+    let accepted = amount.min(remaining);
+    Ok(ContributionCapacity {
+        accepted,
+        refund: amount - accepted,
+    })
+}
+
+/// Validates and records one contribution, returning the accepted/refund split.
+///
+/// Both `contribute` and the batch paths call this function so they produce
+/// byte-for-byte identical state for the same inputs. The contributor's
+/// authorisation and the contract pause check are the caller's responsibility.
+fn apply_contribution(
+    env: &Env,
+    campaign_id: u32,
+    contributor: &Address,
+    amount: i128,
+) -> Result<ContributionCapacity, Error> {
+    if amount <= 0 {
+        return Err(Error::ContributionMustBePositive);
+    }
+
+    let mut campaign = get_campaign_or_error(env, campaign_id)?;
+    if !campaign.is_verified {
+        return Err(Error::CampaignNotVerified);
+    }
+    require_active_campaign(&campaign)?;
+    if *contributor == campaign.creator {
+        return Err(Error::NotAuthorized);
+    }
+    if env.ledger().timestamp() > campaign.deadline {
+        return Err(Error::DeadlinePassed);
+    }
+
+    // Reject a completed campaign before cap/anomaly checks so every attempt
+    // against a reached goal consistently returns `FundingGoalReached`.
+    let capacity = contribution_capacity(&campaign, amount)?;
+
+    let current = get_contribution(env, campaign_id, contributor);
+    let lifetime = get_lifetime_contribution(env, campaign_id, contributor);
+
+    if campaign.max_contribution_per_user > 0
+        && lifetime + amount > campaign.max_contribution_per_user
+    {
+        return Err(Error::ContributionCapExceeded);
+    }
+    if let Some(cap) = get_personal_cap(env, campaign_id, contributor) {
+        if current + amount > cap {
+            return Err(Error::ContributionCapExceeded);
+        }
+    }
+
+    // Anomaly detection: a single contribution larger than the auto-pause
+    // threshold is not accepted at all.
+    if amount * 10000 > campaign.funding_goal * AUTO_PAUSE_SINGLE_CONTRIBUTION_BPS_THRESHOLD {
+        env.storage().instance().set(&DataKey::Paused, &true);
+        env.events()
+            .publish(("auto_paused",), ("huge_contribution", amount));
+        return Ok(ContributionCapacity {
+            accepted: 0,
+            refund: amount,
+        });
+    }
+
+    // Anomaly detection: more than ten contributions in one ledger.
+    let current_ledger = env.ledger().sequence();
+    let (last_ledger, mut block_count) = get_block_contribution_count(env);
+    if current_ledger == last_ledger {
+        block_count += 1;
+    } else {
+        block_count = 1;
+    }
+    set_block_contribution_count(env, current_ledger, block_count);
+    if block_count > AUTO_PAUSE_BURST_THRESHOLD {
+        env.storage().instance().set(&DataKey::Paused, &true);
+        env.events()
+            .publish(("auto_paused",), ("burst", block_count));
+        return Ok(ContributionCapacity {
+            accepted: 0,
+            refund: amount,
+        });
+    }
+
+    if capacity.accepted > 0 {
+        let client = token::Client::new(env, &get_token(env));
+        client.transfer(
+            contributor,
+            &env.current_contract_address(),
+            &capacity.accepted,
+        );
+    }
+
+    campaign.amount_raised += capacity.accepted;
+    set_campaign(env, campaign_id, &campaign);
+    let new_contribution = current + capacity.accepted;
+    set_contribution(env, campaign_id, contributor, new_contribution);
+    set_lifetime_contribution(
+        env,
+        campaign_id,
+        contributor,
+        lifetime + capacity.accepted,
+    );
+
+    if lifetime == 0 {
+        increment_contributor_count(env, campaign_id);
+    }
+
+    let total_raised = get_total_raised_global(env);
+    set_total_raised_global(env, total_raised + capacity.accepted);
+    maybe_promote_top_contributor(env, campaign_id, contributor, new_contribution);
+
+    env.events().publish(
+        ("contribution_made", campaign_id, contributor.clone()),
+        capacity.accepted,
+    );
+    if capacity.refund > 0 {
+        env.events().publish(
+            ("contribution_refunded", campaign_id, contributor.clone()),
+            capacity.refund,
+        );
+    }
+
+    Ok(capacity)
+}
+
+/// Returns the live IDs in a wallet's bookmark list, optionally persisting the
+/// pruned list. Cancelled or missing campaigns never count toward the limit.
+fn live_bookmarks(env: &Env, wallet: &Address, persist: bool) -> soroban_sdk::Vec<u32> {
+    let raw = get_saved_campaign_ids(env, wallet);
+    let mut live = soroban_sdk::Vec::new(env);
+    let mut changed = false;
+    for id in raw.iter() {
+        let keep = get_campaign(env, id)
+            .map(|campaign| !campaign.is_cancelled)
+            .unwrap_or(false);
+        if keep {
+            live.push_back(id);
+        } else {
+            changed = true;
+        }
+    }
+    if persist && changed {
+        set_saved_campaign_ids(env, wallet, &live);
+    }
+    live
 }
 
 /// The main contract struct for the Proof of Heart Stellar implementation.
@@ -227,11 +394,10 @@ impl ProofOfHeart {
         }
         let duration_max = get_category_duration_cap(&env, category)
             .unwrap_or(CAMPAIGN_DURATION_MAX_DAYS);
-        if !(CAMPAIGN_DURATION_MIN_DAYS..=duration_max).contains(&duration_days) {
         if funding_goal > get_max_campaign_funding_goal(&env, CAMPAIGN_FUNDING_GOAL_MAX) {
             return Err(Error::FundingGoalTooHigh);
         }
-        if !(CAMPAIGN_DURATION_MIN_DAYS..=CAMPAIGN_DURATION_MAX_DAYS).contains(&duration_days) {
+        if !(CAMPAIGN_DURATION_MIN_DAYS..=duration_max).contains(&duration_days) {
             return Err(Error::InvalidDuration);
         }
         if title.len() < CAMPAIGN_TITLE_MIN_LEN || title.len() > CAMPAIGN_TITLE_MAX_LEN {
@@ -333,89 +499,137 @@ impl ProofOfHeart {
     ) -> Result<(), Error> {
         contributor.require_auth();
         Self::require_not_paused(&env)?;
+        bump_instance_ttl(&env);
 
-        if amount <= 0 {
-            return Err(Error::ContributionMustBePositive);
-        }
+        // All validation, capacity clamping, transfers and storage writes live
+        // in `apply_contribution`; the batch entrypoint calls the same helper.
+        apply_contribution(&env, campaign_id, &contributor, amount)?;
 
-        let mut campaign = get_campaign_or_error(&env, campaign_id)?;
+        Ok(())
+    }
 
-        if !campaign.is_verified {
-            return Err(Error::CampaignNotVerified);
-        }
+    /// Applies a batch of contributions using exactly the same rules as
+    /// `contribute`, including the funding-goal capacity clamp.
+    ///
+    /// Each item is authorised and processed in order. Transfers are reduced to
+    /// the accepted amount, so the returned refund total is the sum of the
+    /// amounts that were not accepted. A `FundingGoalReached` error from any
+    /// item aborts the whole batch (and, on chain, reverts its state changes).
+    ///
+    /// # Returns
+    /// `(accepted_count, total_refund)`
+    pub fn apply_batch_contribution(
+        env: Env,
+        contributions: soroban_sdk::Vec<ContributionItem>,
+    ) -> Result<(u32, i128), Error> {
+        Self::require_not_paused(&env)?;
+        bump_instance_ttl(&env);
 
-        require_active_campaign(&campaign)?;
-        if contributor == campaign.creator {
-            return Err(Error::NotAuthorized);
-        }
-        if env.ledger().timestamp() > campaign.deadline {
-            return Err(Error::DeadlinePassed);
-        }
-
-        let current = get_contribution(&env, campaign_id, &contributor);
-        let lifetime = get_lifetime_contribution(&env, campaign_id, &contributor);
-
-        // Enforce campaign-wide per-contributor lifetime cap if set (0 means unlimited).
-        if campaign.max_contribution_per_user > 0
-            && lifetime + amount > campaign.max_contribution_per_user
-        {
-            return Err(Error::ContributionCapExceeded);
-        }
-
-        // Enforce personal cap if set.
-        if let Some(cap) = get_personal_cap(&env, campaign_id, &contributor) {
-            if current + amount > cap {
-                return Err(Error::ContributionCapExceeded);
+        let mut accepted_count = 0u32;
+        let mut total_refund = 0i128;
+        for item in contributions.iter() {
+            item.contributor.require_auth();
+            let capacity =
+                apply_contribution(&env, item.campaign_id, &item.contributor, item.amount)?;
+            if capacity.accepted > 0 {
+                accepted_count += 1;
             }
+            total_refund += capacity.refund;
         }
 
-        // Anomaly detection: Huge single contribution (> 50% of goal)
-        if amount * 10000 > campaign.funding_goal * AUTO_PAUSE_SINGLE_CONTRIBUTION_BPS_THRESHOLD {
-            env.storage().instance().set(&DataKey::Paused, &true);
-            env.events()
-                .publish(("auto_paused",), ("huge_contribution", amount));
-            return Ok(());
-        }
+        env.events().publish(
+            ("batch_contribution_applied",),
+            (accepted_count, total_refund),
+        );
+        Ok((accepted_count, total_refund))
+    }
 
-        // Anomaly detection: Burst (> 10 tx/block)
-        let current_ledger = env.ledger().sequence();
-        let (last_ledger, mut block_count) = get_block_contribution_count(&env);
-        if current_ledger == last_ledger {
-            block_count += 1;
-        } else {
-            block_count = 1;
-        }
-        set_block_contribution_count(&env, current_ledger, block_count);
+    /// Backwards-compatible alias for `apply_batch_contribution`.
+    pub fn batch_contribute(
+        env: Env,
+        contributions: soroban_sdk::Vec<ContributionItem>,
+    ) -> Result<(u32, i128), Error> {
+        Self::apply_batch_contribution(env, contributions)
+    }
 
-        if block_count > AUTO_PAUSE_BURST_THRESHOLD {
-            env.storage().instance().set(&DataKey::Paused, &true);
-            env.events()
-                .publish(("auto_paused",), ("burst", block_count));
-            return Ok(());
+    /// Saves a campaign to a wallet's bookmark list.
+    ///
+    /// Dead ids (cancelled or missing campaigns) are pruned *before* the limit
+    /// is checked, so a wallet full of stale bookmarks can still save a live
+    /// campaign. `get_saved` applies the same filter.
+    ///
+    /// # Authorization
+    /// Requires `wallet.require_auth()`.
+    pub fn save_campaign(env: Env, wallet: Address, campaign_id: u32) -> Result<(), Error> {
+        wallet.require_auth();
+        Self::require_not_paused(&env)?;
+
+        let campaign = get_campaign_or_error(&env, campaign_id)?;
+        if campaign.is_cancelled || !campaign.is_active {
+            return Err(Error::CampaignNotActive);
         }
 
         bump_instance_ttl(&env);
-        let token_addr = get_token(&env);
-        let client = token::Client::new(&env, &token_addr);
-        client.transfer(&contributor, &env.current_contract_address(), &amount);
-
-        campaign.amount_raised += amount;
-        set_campaign(&env, campaign_id, &campaign);
-        set_contribution(&env, campaign_id, &contributor, current + amount);
-        set_lifetime_contribution(&env, campaign_id, &contributor, lifetime + amount);
-
-        // Increment contributor count if this is the first lifetime contribution
-        if lifetime == 0 {
-            increment_contributor_count(&env, campaign_id);
+        let mut ids = live_bookmarks(&env, &wallet, true);
+        if ids.first_index_of(campaign_id).is_some() {
+            return Ok(());
         }
-
-        let total_raised = get_total_raised_global(&env);
-        set_total_raised_global(&env, total_raised + amount);
+        if ids.len() >= MAX_BOOKMARKS_PER_WALLET {
+            return Err(Error::BookmarkLimitReached);
+        }
+        ids.push_back(campaign_id);
+        set_saved_campaign_ids(&env, &wallet, &ids);
 
         env.events()
-            .publish(("contribution_made", campaign_id, contributor), amount);
-
+            .publish(("campaign_saved", wallet, campaign_id), ());
         Ok(())
+    }
+
+    /// Removes a bookmark from a wallet, pruning any stale ids along the way.
+    ///
+    /// # Authorization
+    /// Requires `wallet.require_auth()`.
+    pub fn unsave_campaign(env: Env, wallet: Address, campaign_id: u32) -> Result<(), Error> {
+        wallet.require_auth();
+        bump_instance_ttl(&env);
+        let mut ids = live_bookmarks(&env, &wallet, true);
+        if let Some(index) = ids.first_index_of(campaign_id) {
+            ids.remove(index);
+            set_saved_campaign_ids(&env, &wallet, &ids);
+            env.events()
+                .publish(("campaign_unsaved", wallet, campaign_id), ());
+        }
+        Ok(())
+    }
+
+    /// Prunes a campaign id from a wallet's bookmark list.
+    ///
+    /// The lazy prune in `save_campaign` normally makes this unnecessary; this
+    /// entrypoint lets a wallet clean up explicitly. It replaces the old empty
+    /// stub that silently ignored its arguments.
+    ///
+    /// # Authorization
+    /// Requires `wallet.require_auth()`.
+    pub fn prune_bookmarks_for_campaign(
+        env: Env,
+        wallet: Address,
+        campaign_id: u32,
+    ) -> Result<(), Error> {
+        wallet.require_auth();
+        bump_instance_ttl(&env);
+        let mut ids = live_bookmarks(&env, &wallet, true);
+        if let Some(index) = ids.first_index_of(campaign_id) {
+            ids.remove(index);
+            set_saved_campaign_ids(&env, &wallet, &ids);
+        }
+        env.events()
+            .publish(("bookmarks_pruned", wallet, campaign_id), ());
+        Ok(())
+    }
+
+    /// Returns the wallet's live bookmarks; cancelled campaigns are hidden.
+    pub fn get_saved(env: Env, wallet: Address) -> soroban_sdk::Vec<u32> {
+        live_bookmarks(&env, &wallet, false)
     }
 
     /// Withdraws campaign funds if the funding goal was reached by the creator.
@@ -706,6 +920,17 @@ impl ProofOfHeart {
         bump_instance_ttl(&env);
         remove_contribution(&env, campaign_id, &contributor);
         remove_revenue_claimed(&env, campaign_id, &contributor);
+
+        // A top contributor with a zero balance must not remain in the index;
+        // fees, milestones and settlement read this key. There is no
+        // contributor enumeration on chain, so clear it and let the next
+        // contribution promote a new leader.
+        if get_top_contributor(&env, campaign_id)
+            .map(|(top, _)| top == contributor)
+            .unwrap_or(false)
+        {
+            remove_top_contributor(&env, campaign_id);
+        }
 
         // Decrement contributor count on full refund
         // (the contributor no longer has any contribution to this campaign)
@@ -1123,6 +1348,12 @@ impl ProofOfHeart {
     /// Gets the contributor's lifetime (non-decreasing) contribution amount.
     pub fn get_lifetime_contribution(env: Env, campaign_id: u32, contributor: Address) -> i128 {
         get_lifetime_contribution(&env, campaign_id, &contributor)
+    }
+
+    /// Returns the stored top contributor `(address, current contribution)`.
+    /// `None` means no contribution has been recorded (or the last one refunded).
+    pub fn get_top_contributor(env: Env, campaign_id: u32) -> Option<(Address, i128)> {
+        get_top_contributor(&env, campaign_id)
     }
 
     /// Gets the total revenue pool for a given campaign.
