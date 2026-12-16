@@ -96,6 +96,24 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
         );
     }
 
+    fn clear_pending_actions(env: &Env, campaign_id: u32, campaign: &mut Campaign) {
+    if let Some(pending) = campaign.pending_creator.take() {
+        // Also reset pending_creator_expiry here if your struct has it
+        env.events().publish(
+            (Symbol::new(env, "campaign_transfer_cancelled"), campaign_id),
+            pending,
+        );
+    }
+
+    if get_emergency_withdrawal(env, campaign_id).is_some() {
+        remove_emergency_withdrawal(env, campaign_id);
+        env.events().publish(
+            (Symbol::new(env, "emergency_withdrawal_cancelled"), campaign_id),
+            (),
+        );
+    }
+}
+
     // #819: Zero effective_amount_raised so indexers and dashboards report 0
     // live contributions on a dead campaign immediately, even before refunds.
     campaign.effective_amount_raised = 0;
