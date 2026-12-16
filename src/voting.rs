@@ -1,7 +1,7 @@
 use soroban_sdk::{Address, Env};
 
 use crate::errors::Error;
-use crate::lifecycle::{transition, CampaignState};
+use crate::lifecycle::{require_not_paused, transition, CampaignState};
 use crate::storage::{
     bump_campaign, bump_instance_ttl, bump_votes, extend_ttl, get_approval_threshold_bps,
     get_approve_votes, get_approve_weight, get_category_voting_threshold_bps,
@@ -316,9 +316,11 @@ pub fn verify_with_votes(env: &Env, campaign_id: u32) -> Result<(), Error> {
 /// Delegates the caller's voting rights to a designated community delegate.
 ///
 /// # Errors
+/// * `ContractPaused` - The contract is paused.
 /// * `ValidationFailed` - Delegator cannot delegate to themselves.
 /// * `NotTokenHolder` - Delegator holds no tokens or is below the minimum balance.
 pub fn delegate_votes(env: &Env, delegator: Address, delegate: Address) -> Result<(), Error> {
+    require_not_paused(env)?;
     delegator.require_auth();
     if delegator == delegate {
         return Err(Error::ValidationFailed);
@@ -344,8 +346,10 @@ pub fn delegate_votes(env: &Env, delegator: Address, delegate: Address) -> Resul
 /// Revokes an existing vote delegation.
 ///
 /// # Errors
+/// * `ContractPaused` - The contract is paused.
 /// * `ValidationFailed` - No active delegation exists for this delegator.
 pub fn undelegate_votes(env: &Env, delegator: Address) -> Result<(), Error> {
+    require_not_paused(env)?;
     delegator.require_auth();
     if get_vote_delegate(env, &delegator).is_none() {
         return Err(Error::ValidationFailed);
