@@ -6,10 +6,11 @@ use crate::lifecycle::{
     require_not_paused,
 };
 use crate::storage::{
-    bump_instance_ttl, get_creator_campaign_bucket, get_creator_campaign_count,
-    get_creator_campaign_position, remove_creator_campaign_position, set_campaign,
-    set_campaign_creator_index, set_creator_campaign_bucket, set_creator_campaign_count,
-    set_creator_campaign_position, CREATOR_CAMPAIGNS_BUCKET_SIZE,
+    bump_instance_ttl, get_creator_bucket_balance, get_creator_campaign_bucket,
+    get_creator_campaign_count, get_creator_campaign_position, remove_creator_campaign_position,
+    set_campaign, set_campaign_creator_index, set_creator_bucket_balance,
+    set_creator_campaign_bucket, set_creator_campaign_count, set_creator_campaign_position,
+    CREATOR_CAMPAIGNS_BUCKET_SIZE,
 };
 use crate::types::MaybePendingCreator;
 
@@ -213,6 +214,23 @@ pub(crate) fn accept_campaign_transfer(env: &Env, campaign_id: u32) -> Result<()
     let new_count = new_count.checked_add(1).ok_or(Error::Overflow)?;
     set_creator_campaign_count(env, &pending, new_count);
     set_campaign_creator_index(env, campaign_id, &pending);
+
+    // Move any unclaimed creator revenue bucket balance from the outgoing owner
+    // to the incoming owner so revenue deposited before a transfer remains
+    // claimable once by the active creator and cannot be claimed by the old one.
+    let old_bucket_balance = get_creator_bucket_balance(env, campaign_id, &old_creator);
+    if old_bucket_balance > 0 {
+        let new_bucket_balance = get_creator_bucket_balance(env, campaign_id, &pending);
+        set_creator_bucket_balance(
+            env,
+            campaign_id,
+            &pending,
+            new_bucket_balance
+                .checked_add(old_bucket_balance)
+                .ok_or(Error::Overflow)?,
+        );
+        set_creator_bucket_balance(env, campaign_id, &old_creator, 0);
+    }
 
     campaign.creator = pending.clone();
     campaign.pending_creator_expiry = 0;

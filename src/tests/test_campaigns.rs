@@ -1937,3 +1937,168 @@ fn test_initiate_transfer_auth_gate_runs_before_state_write() {
     assert_eq!(res.unwrap_err().unwrap(), Error::InvalidNewOwner);
     assert!(!client.has_pending_campaign_transfer(&campaign_id));
 }
+
+#[test]
+fn test_create_campaign_min_and_max_funding_goal_bounds() {
+    let (env, admin, creator, _c1, _c2, _token, _token_admin, client) =
+        setup_env_with_default_min();
+    let desc = String::from_str(&env, "Funding goal bounds check");
+
+    assert_eq!(
+        client.get_min_campaign_funding_goal(),
+        CAMPAIGN_FUNDING_GOAL_MIN
+    );
+    assert_eq!(
+        client.get_max_campaign_funding_goal(),
+        CAMPAIGN_FUNDING_GOAL_MAX
+    );
+
+    // Non-positive goals are rejected with FundingGoalMustBePositive.
+    for invalid_goal in [-100i128, 0] {
+        let res = client.try_create_campaign(&make_params(
+            creator.clone(),
+            String::from_str(&env, "Non Positive Goal"),
+            desc.clone(),
+            invalid_goal,
+            30,
+            Category::Educator,
+            false,
+            0,
+            0i128,
+        ));
+        assert_eq!(res.unwrap_err().unwrap(), Error::FundingGoalMustBePositive);
+        assert_eq!(client.get_campaign_count(), 0);
+    }
+
+    // Below minimum bound is rejected with FundingGoalTooLow.
+    let res_below = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Below Min Goal"),
+        desc.clone(),
+        CAMPAIGN_FUNDING_GOAL_MIN - 1,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(res_below.unwrap_err().unwrap(), Error::FundingGoalTooLow);
+    assert_eq!(client.get_campaign_count(), 0);
+
+    // Above maximum bound is rejected with FundingGoalTooHigh.
+    let res_above = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Above Max Goal"),
+        desc.clone(),
+        CAMPAIGN_FUNDING_GOAL_MAX + 1,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(res_above.unwrap_err().unwrap(), Error::FundingGoalTooHigh);
+    assert_eq!(client.get_campaign_count(), 0);
+
+    // Exact default min and max bounds succeed and persist the expected goal.
+    let min_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Exact Min Goal"),
+        desc.clone(),
+        CAMPAIGN_FUNDING_GOAL_MIN,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(min_id, 1);
+    assert_eq!(
+        client.get_campaign(&min_id).funding_goal,
+        CAMPAIGN_FUNDING_GOAL_MIN
+    );
+    assert_eq!(client.get_campaign_count(), 1);
+
+    let max_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Exact Max Goal"),
+        desc.clone(),
+        CAMPAIGN_FUNDING_GOAL_MAX,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(max_id, 2);
+    assert_eq!(
+        client.get_campaign(&max_id).funding_goal,
+        CAMPAIGN_FUNDING_GOAL_MAX
+    );
+    assert_eq!(client.get_campaign_count(), 2);
+
+    // Custom admin bounds apply immediately to subsequent campaign creations.
+    client.set_min_campaign_funding_goal(&admin, &500);
+    client.set_max_campaign_funding_goal(&admin, &2_000);
+    assert_eq!(client.get_min_campaign_funding_goal(), 500);
+    assert_eq!(client.get_max_campaign_funding_goal(), 2_000);
+
+    let res_custom_low = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Custom Low Goal"),
+        desc.clone(),
+        499,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(
+        res_custom_low.unwrap_err().unwrap(),
+        Error::FundingGoalTooLow
+    );
+
+    let res_custom_high = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Custom High Goal"),
+        desc.clone(),
+        2_001,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(
+        res_custom_high.unwrap_err().unwrap(),
+        Error::FundingGoalTooHigh
+    );
+    assert_eq!(client.get_campaign_count(), 2);
+
+    let custom_min_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Custom Exact Min"),
+        desc.clone(),
+        500,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    let custom_max_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Custom Exact Max"),
+        desc,
+        2_000,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(client.get_campaign(&custom_min_id).funding_goal, 500);
+    assert_eq!(client.get_campaign(&custom_max_id).funding_goal, 2_000);
+    assert_eq!(client.get_campaign_count(), 4);
+}
