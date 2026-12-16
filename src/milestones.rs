@@ -416,6 +416,13 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         decrement_active_campaign_count(env);
     }
 
+    // Persist the payout marker before any token transfer (CEI pattern) so
+    // `get_campaign_payout_marker` advances with each milestone claim (#1680).
+    let payout_marker = env.ledger().sequence();
+    crate::storage::set_campaign_payout_marker(env, campaign_id, payout_marker);
+    env.events()
+        .publish(("payout_marker", campaign_id), payout_marker);
+
     // Same recipient as `withdraw_funds`: the one snapshotted on first contribution, so an
     // admin change between funding and claims cannot redirect fees (#1496).
     let admin_addr =
