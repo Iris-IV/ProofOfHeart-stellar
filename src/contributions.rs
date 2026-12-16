@@ -498,9 +498,10 @@ fn apply_batch_contribution(
     Ok((token, accepted_amount))
 }
 
+/// Refunds stay available while the contract is paused (#1490). They only return
+/// a contributor's own funds, so an incident pause must not trap them.
 pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) -> Result<(), Error> {
     contributor.require_auth();
-    require_not_paused(env)?;
 
     let mut campaign = get_campaign_or_error(env, campaign_id)?;
 

@@ -237,6 +237,9 @@ pub enum CampaignKey {
     CampaignPayoutMarker(u32),
     /// Cryptographic proof-of-impact submitted by a verifier, keyed by campaign ID.
     ProofOfImpact(u32),
+    /// Unpaid voluntary-cancellation penalty owed by a creator in one token (#1495).
+    /// Kept last so existing on-chain enum discriminants remain unchanged.
+    CancellationPenaltyDebt(Address, Address),
 }
 
 /// An admin's record of removing an off-chain comment (#797).
@@ -1774,6 +1777,24 @@ pub fn get_campaign_fee_recipient(env: &Env, campaign_id: u32) -> Option<Address
     env.storage()
         .persistent()
         .get(&CampaignKey::CampaignFeeRecipient(campaign_id))
+}
+
+/// Unpaid cancellation penalty a creator owes in one token (#1495). Zero when none.
+pub fn get_penalty_debt(env: &Env, creator: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&CampaignKey::CancellationPenaltyDebt(creator.clone(), token.clone()))
+        .unwrap_or(0)
+}
+
+/// Records the unpaid cancellation penalty a creator owes in one token (#1495).
+pub fn set_penalty_debt(env: &Env, creator: &Address, token: &Address, owed: i128) {
+    let key = CampaignKey::CancellationPenaltyDebt(creator.clone(), token.clone());
+    if owed <= 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &owed);
+    }
 }
 
 /// Pins the fee recipient for a campaign. Written once, on the first

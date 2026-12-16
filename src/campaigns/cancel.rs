@@ -8,10 +8,10 @@ use crate::lifecycle::{
 };
 use crate::milestones::has_claimed_milestone;
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_cancellation_penalty_bps,
-    get_revenue_pool, get_total_raised_global, increment_cancelled_campaign_count,
-    remove_top_contributor, remove_voting_state, set_campaign, set_revenue_pool,
-    set_total_raised_global,
+    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
+    get_cancellation_penalty_bps, get_penalty_debt, get_revenue_pool, get_total_raised_global,
+    increment_cancelled_campaign_count, remove_top_contributor, remove_voting_state,
+    set_campaign, set_penalty_debt, set_revenue_pool, set_total_raised_global,
 };
 
 /// Upper bound for the voluntary-cancellation penalty (500 bps = 5%, #1052).
@@ -37,6 +37,29 @@ pub fn calculate_cancellation_penalty(amount_raised: i128, penalty_bps: u32) -> 
         .and_then(|n| n.checked_div(crate::BPS_DENOMINATOR as i128))
         .unwrap_or(0)
         .max(0)
+}
+
+/// Pays down the cancellation penalty a creator owes in `token`, from the creator's
+/// own balance and up to it (#1495). Cancellation never depends on this succeeding,
+/// so a creator with no balance can still cancel. Returns the amount paid.
+pub(crate) fn settle_penalty_debt(env: &Env, creator: Address, token: Address) -> Result<i128, Error> {
+    creator.require_auth();
+    require_not_paused(env)?;
+
+    let owed = get_penalty_debt(env, &creator, &token);
+    if owed <= 0 {
+        return Ok(0);
+    }
+    let client = soroban_sdk::token::Client::new(env, &token);
+    let pay = owed.min(client.balance(&creator).max(0));
+    if pay <= 0 {
+        return Ok(0);
+    }
+    client.transfer(&creator, &crate::storage::get_admin(env), &pay);
+    set_penalty_debt(env, &creator, &token, owed - pay);
+    env.events()
+        .publish(("cancellation_penalty_settled", creator), pay);
+    Ok(pay)
 }
 
 pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> {
@@ -148,13 +171,20 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     // reimburse platform costs. Defaults to 0 (disabled) so existing
     // cancel/refund flows are unaffected unless the admin configures it.
     // State above is already committed (CEI); contributor refunds are untouched.
+    // #1495: the penalty is recorded as a debt, not transferred now. A creator
+    // with no balance must still be able to cancel, and contributor refunds must
+    // not depend on the creator's wallet. The creator pays it with
+    // `settle_penalty_debt`, from their own balance, as far as it allows.
     let penalty =
         calculate_cancellation_penalty(campaign.amount_raised, get_cancellation_penalty_bps(env));
     if penalty > 0 {
-        let client = campaign_token_client(env, campaign_id);
-        client.transfer(&campaign.creator, &crate::storage::get_admin(env), &penalty);
+        let token = get_campaign_token(env, campaign_id);
+        let owed = get_penalty_debt(env, &campaign.creator, &token)
+            .checked_add(penalty)
+            .ok_or(Error::Overflow)?;
+        set_penalty_debt(env, &campaign.creator, &token, owed);
         env.events()
-            .publish(("cancellation_penalty_collected", campaign_id), penalty);
+            .publish(("cancellation_penalty_owed", campaign_id), penalty);
     }
 
     env.events().publish(
