@@ -109,11 +109,15 @@ fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i
 /// # Errors
 /// * `CampaignNotFound`, `CampaignNotActive`, `DeadlinePassed`,
 ///   `CampaignAlreadyVerified` - the campaign cannot take votes.
+/// * `NotAuthorized` - the campaign creator cannot vote on their own campaign.
 /// * `NotTokenHolder` - `voter` holds no platform tokens or is below the minimum.
 /// * `AlreadyVoted` - `voter` has already voted on this campaign.
 /// * `Overflow` - a counter would overflow.
 fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> Result<(), Error> {
     let campaign = get_campaign_or_error(env, campaign_id)?;
+    if campaign.creator == *voter {
+        return Err(Error::NotAuthorized);
+    }
     if campaign.funds_withdrawn() {
         return Err(Error::CampaignNotActive);
     }

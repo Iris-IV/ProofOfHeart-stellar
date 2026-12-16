@@ -515,7 +515,7 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     // left the contract, so a full refund would be paid from other
     // campaigns' balances.
     if crate::milestones::has_claimed_milestone(env, campaign_id) {
-        return Err(Error::RefundNotAvailable);
+        return Err(Error::ValidationFailed);
     }
 
     let amount = get_contribution(env, campaign_id, &contributor);

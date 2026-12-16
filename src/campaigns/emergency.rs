@@ -34,9 +34,10 @@ use soroban_sdk::{Address, Env};
 use crate::errors::Error;
 use crate::lifecycle::{assert_admin, campaign_token_client, get_campaign_or_error};
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_emergency_withdrawal,
-    get_total_raised_global, remove_emergency_withdrawal, set_campaign, set_emergency_withdrawal,
-    set_total_raised_global,
+    bump_instance_ttl, decrement_active_campaign_count, get_campaign, get_campaign_count,
+    get_campaign_reserve, get_campaign_token, get_contributor_count, get_emergency_withdrawal,
+    get_revenue_pool, get_total_raised_global, remove_emergency_withdrawal, set_campaign,
+    set_emergency_withdrawal, set_total_raised_global,
 };
 use crate::types::EmergencyWithdrawal;
 
@@ -267,10 +268,12 @@ pub(crate) fn execute_emergency_withdrawal(
 /// Rescues stranded foreign tokens accidentally sent to the contract (#1037).
 ///
 /// Only non-escrow tokens may be rescued: `token` must differ from the
-/// platform token and must not be on the campaign-currency allowlist
-/// (allowlisted tokens may be live campaign escrow). Contributor funds are
-/// never reachable via this path. Reuses `ValidationFailed` (error enum is
-/// at the 50-case XDR cap, so no new variant is introduced).
+/// platform token, must not be on the campaign-currency allowlist, and the
+/// requested amount must fit within the contract balance after reserving all
+/// campaign contribution, reserve, and revenue obligations in that token.
+/// This protects campaigns that remain pinned to a token after it is
+/// disallowed. Reuses `ValidationFailed` (error enum is at the 50-case XDR cap,
+/// so no new variant is introduced).
 pub(crate) fn rescue_stranded_tokens(
     env: &Env,
     admin: Address,
@@ -288,12 +291,50 @@ pub(crate) fn rescue_stranded_tokens(
     if crate::storage::is_token_allowed(env, &token) {
         return Err(Error::ValidationFailed);
     }
+
+    // The allowlist only controls new campaign creation; campaigns keep their
+    // pinned token after it is removed. Reserve all funds attributable to
+    // campaigns in this token before considering any balance recoverable.
+    // Cancelled campaigns use the original raised total as a conservative
+    // bound while refunds remain outstanding. Pending creator reserves and
+    // revenue pools are also obligations, even after contribution withdrawal.
+    let contract_address = env.current_contract_address();
+    let contract_balance = soroban_sdk::token::Client::new(env, &token).balance(&contract_address);
+    let maximum_escrow = contract_balance
+        .checked_sub(amount)
+        .ok_or(Error::ValidationFailed)?;
+    let mut escrowed = 0i128;
+    for campaign_id in 1..=get_campaign_count(env) {
+        let campaign = get_campaign(env, campaign_id).ok_or(Error::ValidationFailed)?;
+        if get_campaign_token(env, campaign_id) != token {
+            continue;
+        }
+
+        let contribution_escrow =
+            if campaign.is_cancelled() && get_contributor_count(env, campaign_id) > 0 {
+                campaign.amount_raised
+            } else if campaign.funds_withdrawn() {
+                0
+            } else {
+                campaign.effective_amount_raised
+            };
+        let reserve = get_campaign_reserve(env, campaign_id)
+            .filter(|reserve| !reserve.released)
+            .map(|reserve| reserve.amount)
+            .unwrap_or(0);
+        let revenue_pool = get_revenue_pool(env, campaign_id);
+        escrowed = escrowed
+            .checked_add(contribution_escrow)
+            .and_then(|total| total.checked_add(reserve))
+            .and_then(|total| total.checked_add(revenue_pool))
+            .ok_or(Error::Overflow)?;
+        if escrowed > maximum_escrow {
+            return Err(Error::ValidationFailed);
+        }
+    }
+
     bump_instance_ttl(env);
-    soroban_sdk::token::Client::new(env, &token).transfer(
-        &env.current_contract_address(),
-        &to,
-        &amount,
-    );
+    soroban_sdk::token::Client::new(env, &token).transfer(&contract_address, &to, &amount);
     env.events()
         .publish(("stranded_tokens_rescued", token, to), amount);
     Ok(())

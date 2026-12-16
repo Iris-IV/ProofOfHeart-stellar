@@ -163,6 +163,28 @@ fn test_disallowing_a_token_does_not_affect_existing_campaigns() {
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
+/// A token removed from the allowlist can still back existing campaigns, so
+/// its campaign escrow must remain protected from the emergency rescue path.
+#[test]
+fn test_rescue_cannot_take_escrow_from_disallowed_campaign_token() {
+    let (env, admin, creator, contributor, recipient, _platform, _platform_admin, client) =
+        setup_env();
+    let (usdc, usdc_token, usdc_admin) = second_currency(&env, &admin, &client);
+    usdc_admin.mint(&contributor, &5_000);
+
+    let id = client.create_campaign_with_token(&params(&env, &creator, "Pinned escrow"), &usdc);
+    client.verify_campaign(&id);
+    client.contribute(&id, &contributor, &1_000);
+    client.set_token_allowed(&usdc, &false);
+
+    assert_eq!(usdc_token.balance(&client.address), 1_000);
+    assert_eq!(
+        client.try_rescue_stranded_tokens(&admin, &usdc, &recipient, &1),
+        Err(Ok(Error::ValidationFailed))
+    );
+    assert_eq!(usdc_token.balance(&client.address), 1_000);
+}
+
 // ── Value actually moves in the campaign's currency ──────────────────────────
 
 /// Contributions are pulled in the campaign's own token, and the platform
