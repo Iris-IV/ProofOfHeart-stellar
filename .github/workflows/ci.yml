@@ -80,21 +80,30 @@ jobs:
       - name: API reference covers every entrypoint
         run: python3 scripts/gen-api-docs.py --check
 
-  # Formatting is enforced; clippy runs with zero warnings denied (#1259).
+  # Issue #1635: call `make lint` so the workflow and Makefile stay in sync.
+  # `make lint` = fmt-check + clippy (zero-warning policy, #1259).
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           cache-all-targets: "true"
-      - run: cargo fmt --all -- --check
-      # Issue #1259: zero-warning clippy policy, same command as `make clippy`.
-      - name: Clippy (deny warnings)
-        run: make clippy
+      - run: make lint
+
+  # Issue #760: Run doc tests to ensure rustdoc examples stay valid.
+  # Issue #1635: call `make test` so the workflow and Makefile stay in sync.
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test
 
   # Issue #471: audit the dependency tree for known vulnerabilities on every
   # PR/push. Fails the build if any advisory applies to a locked version.
@@ -111,24 +120,14 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
           cache-all-targets: "true"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --ignore RUSTSEC-2026-0009 --ignore RUSTSEC-2025-0001 --ignore RUSTSEC-2025-0056 --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0097
-
-  # Issue #760: Run doc tests to ensure rustdoc examples stay valid.
-  test:
-    name: Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --features testutils
+      - run: make audit
 
   # Issues #1216/#1331: Assert that contract methods stay within the CPU and
   # memory thresholds in src/tests/test_gas_budget.rs (see docs/gas.md). Any
@@ -178,13 +177,12 @@ jobs:
 
   # Issue #1258: build the release contract WASM and validate it -- module
   # structure (wasm-tools), Soroban spec/env-meta sections, and binary size
-  # against .github/wasm-size-baseline.txt (5% budget). The same checks run
-  # locally via `make check-wasm`. Update the baseline in the same PR when a
-  # size increase is expected.
+  # against .github/wasm-size-baseline.txt (5% budget).
+  # Issue #1635: call `make check-wasm` so the workflow and Makefile stay in sync.
   wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -194,8 +192,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools
-      - run: cargo build --target wasm32-unknown-unknown --release
-      - run: ./scripts/check-wasm.sh
+      - run: make check-wasm
       - name: Generate contract interface spec (JSON)
         run: |
           stellar contract info interface \
