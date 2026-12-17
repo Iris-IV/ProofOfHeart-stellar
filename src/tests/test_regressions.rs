@@ -25,7 +25,7 @@ fn test_migrate_success() {
 fn test_migrate_wrong_version_fails() {
     let (_, admin, _, _, _, _, _, client) = setup_env();
     let result = client.try_migrate(&admin, &99u32);
-    assert_eq!(result.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(result.unwrap_err().unwrap(), Error::VersionMismatch);
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn test_migrate_double_run_fails() {
     });
     client.migrate(&admin, &0u32);
     let result = client.try_migrate(&admin, &0u32);
-    assert_eq!(result.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(result.unwrap_err().unwrap(), Error::VersionMismatch);
 }
 
 #[test]

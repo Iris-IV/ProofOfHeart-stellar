@@ -25,7 +25,7 @@
 //! **Codes are stable.** Discriminants are part of the public ABI (indexers,
 //! frontends and SDK bindings match on the number). They are assigned
 //! explicitly, never resequenced, and a removed variant's number is retired:
-//! **`#21`, `#35` and `#43` are retired and must not be reused.** The enum is capped at 50
+//! **`#21`, `#32` and `#43` are retired and must not be reused.** The enum is capped at 50
 //! cases by Soroban's contract-spec XDR (see the note on [`Error`]).
 //!
 //! ## Taxonomy
@@ -42,8 +42,8 @@
 //! | 20 | `AlreadyInitialized` | `init` called twice | `admin` |
 //! | 24 | `ContractPaused` | Contract (or auto-pause) is active | `contributions`, `lifecycle` |
 //! | 31 | `InvalidTokenContract` | `init` token does not answer SEP-41 `decimals()` | `admin` |
-//! | 32 | `CreationDisabled` | Admin disabled campaign creation | `campaigns/create` |
 //! | 39 | `InvalidPlatformFee` | Fee above the allowed basis-point maximum | `admin` |
+//! | 53 | `VersionMismatch` | `migrate` `expected_old_version` does not match stored version | `admin` |
 //!
 //! ### Ownership & transfers
 //!
@@ -251,8 +251,9 @@ pub enum Error {
 
     /// The provided address is not a valid SEP-41 token contract.
     InvalidTokenContract = 31,
-    /// Campaign creation is disabled by the admin.
-    CreationDisabled = 32,
+    // `#32` (CreationDisabled) is retired — `campaigns::create` now returns
+    // `ValidationFailed`. The slot was freed to keep the enum within Soroban's
+    // 50-case XDR cap when `VersionMismatch` (#1625) was added. Do not reuse.
     /// The funding goal is below the configured minimum.
     FundingGoalTooLow = 33,
     /// Admin or community verification was attempted on an already verified campaign.
@@ -298,6 +299,8 @@ pub enum Error {
     /// contribution or burst of contributions in one ledger). The contract is
     /// NOT paused; the transaction is simply refused (#1432).
     ContributionRejectedByAnomalyGuard = 52,
+    /// The expected old contract version passed to `migrate` does not match storage (#1625).
+    VersionMismatch = 53,
 }
 
 /// Builds an exhaustive `match self { Error::V => stringify!(V), ... }` from
@@ -354,7 +357,6 @@ impl Error {
                 CancellationNotAllowed,
                 Overflow,
                 InvalidTokenContract,
-                CreationDisabled,
                 FundingGoalTooLow,
                 VerificationConflict,
                 TransferAlreadyPending,
@@ -374,6 +376,7 @@ impl Error {
                 MilestoneAlreadyClaimed,
                 InvariantBroken,
                 ContributionRejectedByAnomalyGuard,
+                VersionMismatch,
             ]
         )
     }
@@ -465,7 +468,6 @@ mod tests {
             Error::InvalidTokenContract.to_string(),
             "InvalidTokenContract"
         );
-        assert_eq!(Error::CreationDisabled.to_string(), "CreationDisabled");
         assert_eq!(Error::FundingGoalTooLow.to_string(), "FundingGoalTooLow");
         assert_eq!(
             Error::VerificationConflict.to_string(),
@@ -521,6 +523,7 @@ mod tests {
             Error::ContributionRejectedByAnomalyGuard.to_string(),
             "ContributionRejectedByAnomalyGuard"
         );
+        assert_eq!(Error::VersionMismatch.to_string(), "VersionMismatch");
     }
 
     #[test]
@@ -560,6 +563,7 @@ mod tests {
             Error::ContributionRejectedByAnomalyGuard.name(),
             "ContributionRejectedByAnomalyGuard"
         );
+        assert_eq!(Error::VersionMismatch.name(), "VersionMismatch");
     }
 
     /// Locks the total variant count at 50 (maximum allowed by Soroban).
@@ -568,7 +572,7 @@ mod tests {
     /// this assertion just documents the current count.
     #[test]
     fn error_variant_count_stays_within_xdr_cap() {
-        // 50 discriminants used: 1–20, 22–42, 44–52 (#21 and #43 retired).
+        // 50 discriminants used: 1–20, 22–31, 33–42, 44–53 (#21, #32 and #43 retired).
         const CASES: u32 = 50;
         assert_eq!(CASES, 50, "Soroban error enums are capped at 50 cases");
     }
