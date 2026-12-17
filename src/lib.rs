@@ -61,7 +61,7 @@ pub(crate) use constants::{
     MAX_TOKEN_UPDATE_DELAY_SECS, SECONDS_PER_DAY, TOKEN_UPDATE_DELAY_SECS, TRANSFER_EXPIRY_SECS,
 };
 pub use errors::Error;
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String};
+use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, String, Vec};
 use storage::*;
 pub use storage::{AdminKey, CampaignKey, ContributionKey, RevenueKey, StorageKey, VotingKey};
 pub use types::*;
@@ -463,9 +463,14 @@ impl ProofOfHeart {
         campaigns::update::record_proof_of_impact(&env, campaign_id, verifier, proof_hash)
     }
 
-    /// Returns the recorded proof of impact for a campaign, if one exists.
+    /// Returns the most recent proof of impact for a campaign, if one exists.
     pub fn get_proof_of_impact(env: Env, campaign_id: u32) -> Option<ProofOfImpact> {
         campaigns::update::get_proof_of_impact(&env, campaign_id)
+    }
+
+    /// Returns the bounded proof-of-impact history for a campaign.
+    pub fn get_proof_of_impact_history(env: Env, campaign_id: u32) -> Vec<ProofOfImpact> {
+        crate::storage::get_proof_of_impact_history(&env, campaign_id)
     }
 
     // ── Campaign ownership transfer ───────────────────────────────────────────

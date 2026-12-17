@@ -272,10 +272,10 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
     if campaign.funds_withdrawn() {
         return Err(Error::FundsAlreadyWithdrawn);
     }
-    if campaign.amount_raised == 0 {
+    if campaign.effective_amount_raised == 0 {
         return Err(Error::NoFundsToWithdraw);
     }
-    if campaign.amount_raised < campaign.funding_goal {
+    if campaign.effective_amount_raised < campaign.funding_goal {
         return Err(Error::FundingGoalNotReached);
     }
 
@@ -304,12 +304,12 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         .fee_override
         .unwrap_or_else(|| get_platform_fee(env));
     let fee_total = campaign
-        .amount_raised
+        .effective_amount_raised
         .checked_mul(platform_fee as i128)
         .and_then(|n: i128| n.checked_add(crate::BPS_CEIL_OFFSET))
         .ok_or(Error::Overflow)?
         / crate::BPS_DENOMINATOR as i128;
-    let total_after_fee = campaign.amount_raised - fee_total;
+    let total_after_fee = campaign.effective_amount_raised - fee_total;
 
     // Compute sum of already claimed amounts to handle dust on last milestone.
     let mut claimed_bps: u32 = 0;

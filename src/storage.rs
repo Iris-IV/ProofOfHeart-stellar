@@ -240,6 +240,8 @@ pub enum CampaignKey {
     /// Unpaid voluntary-cancellation penalty owed by a creator in one token (#1495).
     /// Kept last so existing on-chain enum discriminants remain unchanged.
     CancellationPenaltyDebt(Address, Address),
+    /// Bounded proof-of-impact history, keyed by campaign ID.
+    ProofOfImpactHistory(u32),
 }
 
 /// An admin's record of removing an off-chain comment (#797).
@@ -392,12 +394,34 @@ pub fn set_campaign_payout_marker(env: &Env, campaign_id: u32, marker: u32) {
 }
 
 pub fn get_proof_of_impact(env: &Env, campaign_id: u32) -> Option<crate::types::ProofOfImpact> {
-    let key = CampaignKey::ProofOfImpact(campaign_id);
-    env.storage().persistent().get(&key)
+    get_proof_of_impact_history(env, campaign_id).last()
 }
 
 pub fn set_proof_of_impact(env: &Env, campaign_id: u32, proof: &crate::types::ProofOfImpact) {
-    persistent_set!(env, CampaignKey::ProofOfImpact(campaign_id), proof);
+    const MAX_PROOFS: u32 = 32;
+    let mut history = get_proof_of_impact_history(env, campaign_id);
+    history.push_back(proof.clone());
+    if history.len() > MAX_PROOFS {
+        history.remove(0);
+    }
+    persistent_set!(env, CampaignKey::ProofOfImpactHistory(campaign_id), &history);
+}
+
+pub fn get_proof_of_impact_history(
+    env: &Env,
+    campaign_id: u32,
+) -> Vec<crate::types::ProofOfImpact> {
+    let history_key = CampaignKey::ProofOfImpactHistory(campaign_id);
+    if let Some(history) = env.storage().persistent().get(&history_key) {
+        return history;
+    }
+
+    let legacy_key = CampaignKey::ProofOfImpact(campaign_id);
+    let mut history = Vec::new(env);
+    if let Some(proof) = env.storage().persistent().get(&legacy_key) {
+        history.push_back(proof);
+    }
+    history
 }
 
 // ── Campaign count ────────────────────────────────────────────────────────────

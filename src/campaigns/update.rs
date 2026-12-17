@@ -217,7 +217,7 @@ pub(crate) fn record_proof_of_impact(
 
     let timestamp = env.ledger().timestamp();
     let proof = crate::types::ProofOfImpact {
-        verifier: verifier.clone(),
+        verifier: admin.clone(),
         proof_hash: proof_hash.clone(),
         timestamp,
     };
@@ -226,14 +226,14 @@ pub(crate) fn record_proof_of_impact(
     crate::storage::set_proof_of_impact(env, campaign_id, &proof);
 
     env.events().publish(
-        ("proof_of_impact_recorded", campaign_id, verifier),
+        ("proof_of_impact_recorded", campaign_id, admin),
         (proof_hash, timestamp),
     );
 
     Ok(())
 }
 
-/// Returns the recorded proof of impact for a campaign, if one exists.
+/// Returns the most recent proof of impact for a campaign, if one exists.
 pub(crate) fn get_proof_of_impact(
     env: &Env,
     campaign_id: u32,

@@ -297,6 +297,14 @@ fn proof_of_impact_recorded_success() {
     assert_eq!(proof.verifier, admin);
     assert_eq!(proof.proof_hash, dummy_hash);
     assert_eq!(proof.timestamp, 1_700_000_000);
+
+    let second_hash = BytesN::from_array(&env, &[43u8; 32]);
+    env.ledger().with_mut(|l| l.timestamp = 1_700_000_001);
+    client.record_proof_of_impact(&id, &admin, &second_hash);
+    let history = client.get_proof_of_impact_history(&id);
+    assert_eq!(history.len(), 2);
+    assert_eq!(history.get(0).unwrap().proof_hash, dummy_hash);
+    assert_eq!(history.get(1).unwrap().proof_hash, second_hash);
 }
 
 #[test]
