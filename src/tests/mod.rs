@@ -24,6 +24,7 @@ mod test_deadline_and_reverification;
 mod test_emergency_withdraw;
 mod test_gas_budget;
 mod test_issue_1438;
+mod test_issue_1482;
 mod test_issue_1490_1496;
 mod test_issue_1439_1440;
 mod test_issue_817;

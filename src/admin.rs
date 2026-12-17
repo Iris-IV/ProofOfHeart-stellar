@@ -215,6 +215,12 @@ pub(crate) fn set_creation_disabled_fn(env: &Env, disabled: bool) -> Result<(), 
 /// contributor and a `transfer` into a contract the platform never reviewed.
 /// Removing a token does not affect campaigns already denominated in it —
 /// their currency is pinned at creation — it only stops new ones.
+///
+/// #1482: delisting is intentionally allowed even while campaigns still hold
+/// balances in the token, because those campaigns must keep working. The
+/// balances are protected instead by `storage::get_token_liability`, which
+/// `rescue_stranded_tokens` subtracts from the contract balance before allowing
+/// any transfer — so a delisted token can never be used to sweep live escrow.
 pub(crate) fn set_token_allowed_fn(env: &Env, token: Address, allowed: bool) -> Result<(), Error> {
     let admin = ensure_admin!(env);
     bump_instance_ttl(env);
