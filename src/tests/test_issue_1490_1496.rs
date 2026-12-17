@@ -54,7 +54,10 @@ fn claim_refund_succeeds_while_paused() {
 
     client.claim_refund(&campaign_id, &contributor);
 
-    assert_eq!(token.balance(&contributor), balance_after_contribution + 300);
+    assert_eq!(
+        token.balance(&contributor),
+        balance_after_contribution + 300
+    );
 }
 
 #[test]
@@ -65,7 +68,10 @@ fn contribute_is_still_blocked_while_paused() {
     client.pause();
     token_admin.mint(&contributor, &100);
     assert_eq!(
-        client.try_contribute(&campaign_id, &contributor, &100).unwrap_err().unwrap(),
+        client
+            .try_contribute(&campaign_id, &contributor, &100)
+            .unwrap_err()
+            .unwrap(),
         Error::ContractPaused
     );
 }
@@ -85,7 +91,10 @@ fn stale_proposal_is_cleared_after_creator_withdraws() {
 
     // Execution refuses (funds already withdrawn) and must not remove the proposal itself.
     assert_eq!(
-        client.try_execute_emergency_withdrawal(&admin, &campaign_id).unwrap_err().unwrap(),
+        client
+            .try_execute_emergency_withdrawal(&admin, &campaign_id)
+            .unwrap_err()
+            .unwrap(),
         Error::FundsAlreadyWithdrawn
     );
     assert!(client.get_emergency_withdrawal(&campaign_id).is_some());
@@ -177,14 +186,18 @@ fn settling_is_partial_when_the_creator_balance_is_short() {
 #[test]
 fn milestone_fee_goes_to_snapshotted_recipient_after_admin_change() {
     let (env, admin, creator, contributor, _c2, token, token_admin, client) = setup_env();
-    let campaign_id = funded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
-    advance(&env, 31 * 86400);
-
-    // The fee recipient was snapshotted as `admin` on the first contribution.
-    let new_admin = Address::generate(&env);
-    client.initiate_admin_transfer(&admin, &new_admin);
-    client.accept_admin_transfer();
-    assert_eq!(client.get_admin(), new_admin);
+    token_admin.mint(&contributor, &1_000);
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Milestone fee snapshot"),
+        String::from_str(&env, "Plan is set before the first contribution"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
 
     let milestones = vec![
         &env,
@@ -196,6 +209,16 @@ fn milestone_fee_goes_to_snapshotted_recipient_after_admin_change() {
         },
     ];
     client.set_milestones(&campaign_id, &milestones);
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor, &1_000);
+    advance(&env, 31 * 86400);
+
+    // The fee recipient was snapshotted as `admin` on the first contribution.
+    let new_admin = Address::generate(&env);
+    client.initiate_admin_transfer(&admin, &new_admin);
+    client.accept_admin_transfer();
+    assert_eq!(client.get_admin(), new_admin);
+
     client.verify_milestone(&new_admin, &campaign_id, &0);
 
     let fee_bps = client.get_platform_fee() as i128;

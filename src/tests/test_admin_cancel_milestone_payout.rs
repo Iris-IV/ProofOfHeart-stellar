@@ -23,9 +23,6 @@ fn funded_milestone_campaign(
         0,
         0i128,
     ));
-    client.verify_campaign(&campaign_id);
-    client.contribute(&campaign_id, contributor, &1_000);
-
     let mut milestones: Vec<Milestone> = Vec::new(env);
     milestones.push_back(Milestone {
         id: 1,
@@ -40,6 +37,8 @@ fn funded_milestone_campaign(
         verified: false,
     });
     client.set_milestones(&campaign_id, &milestones);
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, contributor, &1_000);
     campaign_id
 }
 

@@ -754,7 +754,6 @@ fn test_milestone_and_lump_sum_payout_parity() {
         0i128,
     ));
     client2.verify_campaign(&ms_id);
-    client2.contribute(&ms_id, &contrib2, &1_000);
 
     // Set two milestones that together cover 100 % of the payout.
     let mut milestones: Vec<Milestone> = Vec::new(&env2);
@@ -771,6 +770,7 @@ fn test_milestone_and_lump_sum_payout_parity() {
         verified: false,
     });
     client2.set_milestones(&ms_id, &milestones);
+    client2.contribute(&ms_id, &contrib2, &1_000);
 
     // Verify and claim milestone 1 (50 %).
     client2.verify_milestone(&admin2, &ms_id, &1);
@@ -817,7 +817,6 @@ fn test_get_campaign_payout_marker_advances_across_milestone_claims() {
         0i128,
     ));
     client.verify_campaign(&campaign_id);
-    client.contribute(&campaign_id, &contributor, &1_000);
 
     let mut milestones: Vec<Milestone> = Vec::new(&env);
     milestones.push_back(Milestone {
@@ -833,6 +832,7 @@ fn test_get_campaign_payout_marker_advances_across_milestone_claims() {
         verified: false,
     });
     client.set_milestones(&campaign_id, &milestones);
+    client.contribute(&campaign_id, &contributor, &1_000);
 
     assert_eq!(client.get_campaign_payout_marker(&campaign_id), None);
 

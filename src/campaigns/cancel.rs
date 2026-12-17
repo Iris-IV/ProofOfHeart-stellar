@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String};
+use soroban_sdk::{Address, Env, String, Symbol};
 
 use crate::bookmarks::prune_bookmarks_for_campaign;
 use crate::errors::Error;
@@ -8,11 +8,13 @@ use crate::lifecycle::{
 };
 use crate::milestones::has_claimed_milestone;
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
-    get_cancellation_penalty_bps, get_penalty_debt, get_revenue_pool, get_total_raised_global,
-    increment_cancelled_campaign_count, remove_top_contributor, remove_voting_state,
-    set_campaign, set_penalty_debt, set_revenue_pool, set_total_raised_global, sub_token_liability,
+    bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_token,
+    get_cancellation_penalty_bps, get_emergency_withdrawal, get_penalty_debt, get_revenue_pool,
+    get_total_raised_global, increment_cancelled_campaign_count, remove_emergency_withdrawal,
+    remove_top_contributor, remove_voting_state, set_campaign, set_penalty_debt, set_revenue_pool,
+    set_total_raised_global,
 };
+use crate::types::Campaign;
 
 /// Upper bound for the voluntary-cancellation penalty (500 bps = 5%, #1052).
 pub const MAX_CANCELLATION_PENALTY_BPS: u32 = 500;
@@ -42,7 +44,11 @@ pub fn calculate_cancellation_penalty(amount_raised: i128, penalty_bps: u32) -> 
 /// Pays down the cancellation penalty a creator owes in `token`, from the creator's
 /// own balance and up to it (#1495). Cancellation never depends on this succeeding,
 /// so a creator with no balance can still cancel. Returns the amount paid.
-pub(crate) fn settle_penalty_debt(env: &Env, creator: Address, token: Address) -> Result<i128, Error> {
+pub(crate) fn settle_penalty_debt(
+    env: &Env,
+    creator: Address,
+    token: Address,
+) -> Result<i128, Error> {
     creator.require_auth();
     require_not_paused(env)?;
 
@@ -118,6 +124,34 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
                 .ok_or(Error::Overflow)?,
         );
     }
+
+    fn clear_pending_actions(env: &Env, campaign_id: u32, campaign: &mut Campaign) {
+        if let Some(pending) = campaign.pending_creator.take() {
+            campaign.pending_creator_expiry = 0;
+            env.events().publish(
+                (
+                    Symbol::new(env, "campaign_transfer_cancelled"),
+                    campaign_id,
+                    campaign.creator.clone(),
+                ),
+                pending,
+            );
+        }
+
+        if let Some(pending) = get_emergency_withdrawal(env, campaign_id) {
+            remove_emergency_withdrawal(env, campaign_id);
+            env.events().publish(
+                (
+                    Symbol::new(env, "emergency_withdrawal_cancelled"),
+                    campaign_id,
+                    get_admin(env),
+                ),
+                pending.recipient,
+            );
+        }
+    }
+
+    clear_pending_actions(env, campaign_id, &mut campaign);
 
     // #819: Zero effective_amount_raised so indexers and dashboards report 0
     // live contributions on a dead campaign immediately, even before refunds.
