@@ -173,6 +173,9 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     // Interaction last. A re-entrant call now fails `require_active_campaign`,
     // and even if it did not, the pool reads as zero.
     if revenue_pool > 0 {
+        // #1482: the refunded pool leaves the contract, so it no longer backs a
+        // campaign liability in this token.
+        sub_token_liability(env, &get_campaign_token(env, campaign_id), revenue_pool);
         let client = campaign_token_client(env, campaign_id);
         client.transfer(
             &env.current_contract_address(),
@@ -212,15 +215,15 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
 }
 
 /// Admin-initiated cancellation for fraud response (#508). Unlike
-// `cancel_campaign`, this is not restricted to the creator and does not
-// apply the goal-met anti-rug-pull guard — an admin must be able to stop a
-// verified fraudulent campaign even after it has hit its funding goal,
-// without pausing the entire platform. It also deliberately does not
-// auto-refund any revenue pool balance to the (presumed fraudulent)
-// creator, unlike creator self-cancel; that balance is left in the
-// contract with no other exit path — a known follow-up, not solved here.
-// Contributors reclaim their own funds via the existing `claim_refund`,
-// which already treats any `is_cancelled` campaign as refund-eligible.
+/// `cancel_campaign`, this is not restricted to the creator and does not
+/// apply the goal-met anti-rug-pull guard — an admin must be able to stop a
+/// verified fraudulent campaign even after it has hit its funding goal,
+/// without pausing the entire platform. It also deliberately does not
+/// auto-refund any revenue pool balance to the (presumed fraudulent)
+/// creator, unlike creator self-cancel; that balance is left in the
+/// contract with no other exit path — a known follow-up, not solved here.
+/// Contributors reclaim their own funds via the existing `claim_refund`,
+/// which already treats any `is_cancelled` campaign as refund-eligible.
 pub(crate) fn admin_cancel_campaign(
     env: &Env,
     admin: Address,
@@ -281,6 +284,9 @@ pub(crate) fn admin_cancel_campaign(
     increment_cancelled_campaign_count(env);
 
     if revenue_pool > 0 {
+        // #1482: the refunded pool leaves the contract, so it no longer backs a
+        // campaign liability in this token.
+        sub_token_liability(env, &get_campaign_token(env, campaign_id), revenue_pool);
         let client = campaign_token_client(env, campaign_id);
         client.transfer(
             &env.current_contract_address(),

@@ -111,7 +111,10 @@ fn test_anomaly_rejects_huge_contribution() {
     client.verify_campaign(&campaign_id);
 
     let res = client.try_contribute(&campaign_id, &contributor1, &4001);
-    assert_eq!(res.unwrap_err().unwrap(), Error::ContractPaused);
+    assert_eq!(
+        res.unwrap_err().unwrap(),
+        Error::ContributionRejectedByAnomalyGuard
+    );
     // Rejected, not paused: no code path sets AutoPaused.
     assert!(!client.is_paused());
     assert_eq!(client.get_contribution(&campaign_id, &contributor1), 0);
@@ -132,7 +135,7 @@ fn test_anomaly_rejects_burst() {
         creator.clone(),
         String::from_str(&env, "Burst Test"),
         String::from_str(&env, "Testing burst"),
-        20, // Goal low enough that contributions exceed 50% quickly
+        2_000, // Low enough that a 1_100 contribution crosses the 50% burst-check line
         30,
         Category::Educator,
         false,
@@ -146,13 +149,16 @@ fn test_anomaly_rejects_burst() {
     client.contribute(&campaign_id, &contributor1, &1_100);
 
     for _ in 0..10 {
-        client.contribute(&campaign_id, &contributor1, &100);
+        client.contribute(&campaign_id, &contributor1, &10);
     }
     assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_200);
 
     // The 11th contribution should push block_count to 11 > AUTO_PAUSE_BURST_THRESHOLD (10).
     let res = client.try_contribute(&campaign_id, &contributor1, &10);
-    assert_eq!(res.unwrap_err().unwrap(), Error::ContractPaused);
+    assert_eq!(
+        res.unwrap_err().unwrap(),
+        Error::ContributionRejectedByAnomalyGuard
+    );
     // Rejected, not paused: no code path sets AutoPaused.
     assert!(!client.is_paused());
     assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_200);
@@ -196,7 +202,10 @@ fn test_huge_contribution_is_rejected() {
     // Anomaly detection fires and rejects the transaction. It does not pause
     // the contract: a rejected Soroban invocation rolls back its own writes.
     let res = client.try_contribute(&campaign_id, &contributor1, &2001i128);
-    assert_eq!(res.unwrap_err().unwrap(), Error::ContractPaused);
+    assert_eq!(
+        res.unwrap_err().unwrap(),
+        Error::ContributionRejectedByAnomalyGuard
+    );
 }
 
 // ── #1220: Personal contribution cap edge cases ───────────────────────────

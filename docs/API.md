@@ -106,7 +106,10 @@ Contributes `amount` of the campaign's currency from `contributor` to
 `campaign_id`. Requires `contributor`'s authorization.
 
 Reverts if the contract is paused, the campaign is not active or past its
-deadline, or `amount` breaks a global, campaign or personal cap.
+deadline, or `amount` breaks a global, campaign or personal cap. An oversized
+single contribution or a burst of contributions in one ledger is rejected with
+`ContributionRejectedByAnomalyGuard` — this does **not** pause the contract
+(#1432).
 
 - **Auth:** `contributor` (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:** returns `Result<_, Error>`; see `src/errors.rs` for the full code list.

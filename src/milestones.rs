@@ -129,8 +129,8 @@ use crate::errors::Error;
 use crate::lifecycle::{get_campaign_or_error, require_not_paused};
 use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_milestones,
-    get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
-    set_campaign_milestones, set_milestone_claimed, set_total_raised_global,
+    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
+    set_campaign_milestones, set_milestone_claimed, set_total_raised_global, sub_token_liability,
 };
 use crate::types::Milestone;
 
@@ -400,6 +400,10 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         env,
         total_raised.checked_sub(to_deduct).ok_or(Error::Overflow)?,
     );
+
+    // #1482: the milestone payout leaves the contract, reducing the campaign's
+    // outstanding liability in this token.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), to_deduct);
 
     // Check if all milestones claimed -> mark campaign completed.
     let all_claimed = {
