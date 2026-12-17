@@ -34,8 +34,24 @@ build:
 	stellar contract build
 	@$(MAKE) wasm-opt
 
+# Reproducible WASM (#1629).
+# CI compiles with dtolnay/rust-toolchain@stable (the channel in
+# rust-toolchain.toml), then runs `make wasm-opt`. Published
+# stellar/rs-soroban-sdk tags stop at 22.0.0 and freeze an older
+# toolchain, so they do not match soroban-sdk =22.0.11 or the CI job.
+# rust:1-bookworm tracks the same stable channel. Stellar CLI is not on
+# the compile path: CI calls it only after the .wasm exists. This target
+# runs `make wasm` (release cargo build + wasm-opt -Oz), which is the
+# artifact CI uploads.
+RUST_BUILD_IMAGE ?= rust:1-bookworm
+
 build-docker:
-	docker run --rm -v $(PWD):/workspace -w /workspace stellar/rs-soroban-sdk:22.0.0 stellar contract build
+	docker run --rm \
+		-v "$(CURDIR)":/workspace \
+		-w /workspace \
+		-e CI=true \
+		$(RUST_BUILD_IMAGE) \
+		bash -lc 'apt-get update && apt-get install -y --no-install-recommends binaryen make && rustup target add wasm32-unknown-unknown && make wasm'
 
 test:
 	cargo test --features testutils
@@ -46,13 +62,18 @@ wasm:
 
 # Post-process the compiled WASM with Binaryen's wasm-opt. Runs
 # automatically after `make wasm`; can also be invoked standalone.
-# Skips gracefully when wasm-opt is not installed.
+# Local builds warn and skip when Binaryen is missing. CI sets CI=true
+# and must fail instead, otherwise the size baseline is checked against
+# an unoptimized module (#1634).
 wasm-opt:
 	@if command -v $(WASM_OPT) >/dev/null 2>&1; then \
 		echo "Optimizing WASM with $(WASM_OPT) $(WASM_OPT_FLAGS)..."; \
 		$(WASM_OPT) $(WASM_OPT_FLAGS) $(WASM_PATH) -o $(WASM_PATH).tmp; \
 		mv $(WASM_PATH).tmp $(WASM_PATH); \
 		echo "WASM optimized: $$(wc -c < $(WASM_PATH)) bytes"; \
+	elif [ "$${CI:-}" = "true" ]; then \
+		echo "::error::wasm-opt is required in CI. Install Binaryen (apt-get install binaryen, or brew install binaryen)."; \
+		exit 1; \
 	else \
 		echo "::warning::wasm-opt not found; skipping WASM optimization."; \
 		echo "  Install via: brew install binaryen"; \

@@ -16,6 +16,8 @@
 #   soroban-env-host vendor/soroban-env-host     Cargo.toml [patch.crates-io]
 #   ethnum           vendor/ethnum (>= 1.5.3 fix) Cargo.toml [patch.crates-io]
 #   Edition          2021                        Cargo.toml [package]
+#   Docker image     rust:1-bookworm             Makefile RUST_BUILD_IMAGE
+#                    (override with that var)    `make build-docker` (#1629)
 #
 # Notes
 #   * `stable` is intentional: CI uses `dtolnay/rust-toolchain@stable`, so local
@@ -26,6 +28,13 @@
 #     src/tests/test_benchmark.rs and `make check-wasm`.
 #   * Soroban targets `wasm32-unknown-unknown`. The newer `wasm32v1-none` target
 #     is not used by this SDK version.
+#   * `make build-docker` uses `RUST_BUILD_IMAGE` (default `rust:1-bookworm`),
+#     installs Binaryen, and runs `make wasm`. That is the same stable channel
+#     as this file and as CI (`dtolnay/rust-toolchain@stable` plus
+#     `make wasm-opt`). `stellar/rs-soroban-sdk` images stop at tag `22.0.0`
+#     and do not match `soroban-sdk = "=22.0.11"`. Stellar CLI is not part of
+#     the compile: CI invokes `stellar contract` only to inspect the finished
+#     WASM, and the workflow does not pin a CLI version.
 #
 # Commands (verified against the Makefile and CI)
 #

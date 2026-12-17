@@ -32,9 +32,10 @@
 #             job below 80% line coverage (`--fail-under-lines 80`), then
 #             uploaded to Codecov (an upload failure also fails the job).
 #
-#   wasm      Release build for `wasm32-unknown-unknown`, then
-#             scripts/check-wasm.sh: WASM structure (wasm-tools), Soroban spec
-#             and env-meta sections, and size within 5% of
+#   wasm      Install Binaryen, then `make check-wasm` (#1635): release build,
+#             wasm-opt (fails if wasm-opt is missing, #1634), then
+#             scripts/check-wasm.sh for WASM structure (wasm-tools), Soroban
+#             spec and env-meta sections, and size within 5% of
 #             .github/wasm-size-baseline.txt (#1258). The .wasm is attached to
 #             the run as the `proof_of_heart.wasm` artifact.
 #             Local: `make check-wasm`. Update the baseline in the same PR when
@@ -179,6 +180,9 @@ jobs:
   # structure (wasm-tools), Soroban spec/env-meta sections, and binary size
   # against .github/wasm-size-baseline.txt (5% budget).
   # Issue #1635: call `make check-wasm` so the workflow and Makefile stay in sync.
+  # Issue #1634: install Binaryen first. `make check-wasm` runs `make wasm-opt`,
+  # which exits 1 when CI=true and wasm-opt is missing, so a skipped
+  # optimization cannot be compared to the baseline.
   wasm:
     runs-on: ubuntu-latest
     steps:
@@ -192,6 +196,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-tools
+      - name: Install Binaryen (wasm-opt)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
       - run: make check-wasm
       - name: Generate contract interface spec (JSON)
         run: |
