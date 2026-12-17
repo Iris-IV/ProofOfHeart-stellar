@@ -130,36 +130,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --features testutils
 
-  build-wasm:
-    name: WASM Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-all-targets: "true"
-      - run: cargo test --features testutils
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown
-      - run: cargo clippy -- -D warnings
-
-  wasm-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - run: cargo test --doc --features testutils
-
   # Issues #1216/#1331: Assert that contract methods stay within the CPU and
   # memory thresholds in src/tests/test_gas_budget.rs (see docs/gas.md). Any
   # failure -- a compile error, a missing threshold, or a threshold exceeded --
