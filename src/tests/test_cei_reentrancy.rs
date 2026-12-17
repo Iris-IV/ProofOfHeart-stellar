@@ -700,17 +700,10 @@ fn test_revenue_refund_nested_cancel_attempt_refused() {
         Some(Attack::CancelCampaign),
     );
 
-    // Deposit revenue pool before cancellation
+    // Seed a revenue pool directly so the hostile token is only invoked by
+    // the cancellation refund, not while preparing the fixture.
     env.as_contract(&client.address, || {
-        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
-        campaign.set_funds_withdrawn(true);
-        storage::set_campaign(&env, campaign_id, &campaign);
-    });
-    client.deposit_revenue(&campaign_id, &1000);
-    env.as_contract(&client.address, || {
-        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
-        campaign.set_funds_withdrawn(false);
-        storage::set_campaign(&env, campaign_id, &campaign);
+        storage::set_revenue_pool(&env, campaign_id, 1000);
     });
 
     let outcome = client.try_cancel_campaign(&campaign_id);
