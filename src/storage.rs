@@ -278,6 +278,13 @@ pub enum ContributionKey {
     /// Tracks per-token totals separately so multi-token platforms do not sum
     /// XLM and USDC into a single meaningless figure.
     TotalRaisedByToken(Address),
+    /// Tokens the contract currently holds on behalf of campaigns denominated
+    /// in this token — the sum of live escrow, held reserves and revenue pools
+    /// owed to campaign participants, keyed by token address (#1482).
+    /// `rescue_stranded_tokens` may only move the balance above this figure, so
+    /// delisting a currency can never expose live campaign balances.
+    /// Appended last so existing on-chain discriminants remain unchanged.
+    TokenLiability(Address),
 }
 
 /// Keys for campaign voting state and voting configuration.
@@ -1103,6 +1110,48 @@ pub fn set_total_raised_by_token(env: &Env, token: &Address, amount: i128) {
         ContributionKey::TotalRaisedByToken(token.clone()),
         &amount
     );
+}
+
+// ── Per-token liabilities (#1482) ─────────────────────────────────────────────
+
+/// Tokens the contract currently holds on behalf of campaigns denominated in
+/// `token` — the sum of live escrow, held reserves and revenue pools owed to
+/// campaign participants.
+///
+/// Kept as a running total rather than derived from campaign state: it rises
+/// when tokens enter the contract for a campaign (`contribute`,
+/// `batch_contribute`, `deposit_revenue`) and falls when they leave it
+/// (`claim_refund`, `withdraw_funds`, `withdraw_reserve`, `claim_milestone`,
+/// `claim_revenue`, `claim_creator_revenue`, cancellation revenue refunds and
+/// `execute_emergency_withdrawal`). `rescue_stranded_tokens` subtracts it from
+/// the contract's balance so it can never move tokens a campaign is owed.
+pub fn get_token_liability(env: &Env, token: &Address) -> i128 {
+    get_persistent_bumped(
+        env,
+        ContributionKey::TokenLiability(token.clone()).into_val(env),
+    )
+    .unwrap_or(0)
+}
+
+/// Records that `amount` more tokens are now owed to campaigns denominated in
+/// `token` (#1482). Non-positive amounts are ignored.
+pub fn add_token_liability(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_token_liability(env, token).saturating_add(amount);
+    persistent_set!(env, ContributionKey::TokenLiability(token.clone()), &next);
+}
+
+/// Records that `amount` fewer tokens are owed to campaigns denominated in
+/// `token` (#1482). Non-positive amounts are ignored; the total never drops
+/// below zero.
+pub fn sub_token_liability(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_token_liability(env, token).saturating_sub(amount).max(0);
+    persistent_set!(env, ContributionKey::TokenLiability(token.clone()), &next);
 }
 
 // ── Creator campaigns (bucketed) ──────────────────────────────────────────────

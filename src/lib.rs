@@ -129,7 +129,10 @@ impl ProofOfHeart {
     /// Admin: allow or disallow a token as a campaign currency (#784).
     ///
     /// Disallowing affects only future campaigns; existing ones keep the
-    /// currency they were created with.
+    /// currency they were created with. #1482: this stays allowed even while
+    /// campaigns still hold balances in the token, but those balances can never
+    /// be swept by `rescue_stranded_tokens`, which subtracts the per-token
+    /// campaign liability from the contract balance first.
     pub fn set_token_allowed(env: Env, token: Address, allowed: bool) -> Result<(), Error> {
         admin::set_token_allowed_fn(&env, token, allowed)
     }
@@ -274,9 +277,11 @@ impl ProofOfHeart {
     }
 
     /// Admin: rescues stranded foreign tokens accidentally sent to the
-    /// contract (#1037). Only non-escrow tokens may be rescued: `token` must
-    /// differ from the platform token and must not be on the campaign-currency
-    /// allowlist. Emits `stranded_tokens_rescued`.
+    /// contract (#1037). Only genuinely stranded tokens may be rescued:
+    /// `token` must differ from the platform token and must not be on the
+    /// campaign-currency allowlist, and the amount may not exceed the contract
+    /// balance above the tokens owed to campaigns in that currency (#1482).
+    /// Emits `stranded_tokens_rescued`.
     pub fn rescue_stranded_tokens(
         env: Env,
         admin: Address,

@@ -69,7 +69,7 @@ Verified → Withdrawn  // Funds withdrawal
 
 **Protection:**
 - ✅ `transition(from, to)` validates all state changes
-- ✅ Invalid transitions return `Error::InvalidStateTransition`
+- ✅ Invalid transitions return `Error::ValidationFailed`
 - ✅ Terminal states cannot be reversed
 
 #### 4. Re-entrancy Protection
