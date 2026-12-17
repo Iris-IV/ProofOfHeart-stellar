@@ -127,7 +127,7 @@ Severities use the [definitions above](#severity-definitions). Findings from bef
 **Notes**
 
 1. **SEC-25 (single admin key).** Mitigations in place: two-step admin transfer (`initiate_admin_transfer` / `accept_admin_transfer`), a configurable timelock on token migration (`propose_token_update` → `accept_token_update`, `get_token_update_delay_secs`), a 7-day timelock on `emergency_withdraw`, and a separate emergency-pause signer set (`set_emergency_pause_signers` / `emergency_pause`). The admin is still one address, so deployers should set it to a multisig account or a contract.
-2. **SEC-33 (reproducible builds).** `make build-docker` builds inside a pinned container, but the image was `stellar/rs-soroban-sdk:20.1.0` (now `22.0.0`, #1468) while `Cargo.toml` pins `soroban-sdk = "=22.0.11"`. The image tag should be brought in line with the SDK before the build is relied on for verification. The finding stays open until then.
+2. **SEC-33 (reproducible builds).** `make build-docker` uses `rust:1-bookworm` (`RUST_BUILD_IMAGE`), the same `stable` channel as `rust-toolchain.toml` and CI, then `make wasm` (release `cargo build` plus `wasm-opt`). `stellar/rs-soroban-sdk:20.1.0` and `:22.0.0` freeze an older toolchain and do not match `soroban-sdk = "=22.0.11"`. Stellar CLI is not on the compile path. Compare the resulting hash with the CI `proof_of_heart.wasm` artifact before treating a deploy as verified.
 3. **SEC-34 (accepted advisory).** The CI `audit` job ignores `RUSTSEC-2025-0001`. Its justification says the vulnerable version is pinned by soroban-sdk 20.1.0. The contract now uses soroban-sdk 22.0.11, so the ignore should be re-checked and removed if it no longer applies.
 
 ### Adding a finding
@@ -194,7 +194,7 @@ stellar contract invoke --id $ID --network $NET --source me -- get_token_update_
 stellar contract invoke --id $ID --network $NET --source me -- get_platform_fee
 ```
 
-**Compare a deployed binary with source** (SEC-33; see note 2 about the image tag):
+**Compare a deployed binary with source** (SEC-33; `make build-docker` uses `rust:1-bookworm`, see note 2):
 
 ```bash
 make build-docker

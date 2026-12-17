@@ -162,3 +162,42 @@ This contract uses Soroban `Address::require_auth()` checks to ensure only the c
 - **Milestones.** `claim_milestone` reverts unless the milestone was verified by `verify_milestone` /
   `batch_verify_milestones`, the campaign is active and verified, and the milestone was not already claimed.
 - **Views.** Every `get_*` / `is_*` / `has_*` / `check_*` entrypoint is read-only and needs no authorization.
+
+## Campaign ownership transfer (#1571)
+
+A creator can nominate a new owner. The nomination lasts `TRANSFER_EXPIRY_SECS`
+(7 days, `src/constants.rs`). Implementation: `src/campaigns/transfer.rs`.
+
+1. **`initiate_campaign_transfer(campaign_id, new_creator)`.** The contract must
+   not be paused. The nominee authorizes first (`new_creator.require_auth`),
+   then the current creator authorizes (`get_creator_campaign` →
+   `creator.require_auth`). The campaign must be active, funds must not already
+   be withdrawn, and the nominee must differ from the creator. A nomination
+   that has not expired blocks another one with `TransferAlreadyPending`. An
+   expired nomination is replaced.
+2. **`accept_campaign_transfer(campaign_id)`.** The pending nominee authorizes,
+   and only while the campaign is active and the contract is not paused. After
+   `pending_creator_expiry` the call returns `NoTransferPending`. There is no
+   separate expiry error: `Error` is already at the Soroban 50-case cap. A
+   failed accept does not write storage, so the expired nomination stays until
+   the creator starts a new one or cancels it.
+3. **`cancel_campaign_transfer(campaign_id)`.** The current creator authorizes
+   and the pending nomination is cleared.
+4. **`admin_cancel_campaign_transfer(admin, campaign_id)`.** The stored admin
+   clears a pending nomination immediately. The creator does not have to wait
+   out the 7 days, and the creator's signature is not required.
+
+On accept, ownership moves with the campaign:
+
+- `campaign.creator`
+- the creator campaign index: bucket membership, position, and count, from the
+  old creator to the new one
+- the campaign-to-creator index (`set_campaign_creator_index`)
+- any unclaimed creator revenue bucket balance for this campaign (added to the
+  new creator's bucket; the old creator's bucket for this campaign is set to 0)
+
+It does not move the per-creator title index (`CreatorCampaignTitleIndex`).
+That entry stays under the previous creator. `set_creator_title_index` /
+`remove_creator_title_index` run from campaign create and title update, not
+from transfer, so the previous creator still occupies that title hash. The
+contributor revenue pool stays on the campaign; transfer does not move it.
