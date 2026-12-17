@@ -13,7 +13,7 @@
 //!
 //! The property under test: no matter the call sequence, every call must
 //! resolve to either `Ok(())` or a typed `Err(Error)` -- in particular
-//! `Error::InvalidStateTransition` for any illegal transition -- and must
+//! `Error::ValidationFailed` for any illegal transition -- and must
 //! never panic / trap the host.
 
 #![no_main]

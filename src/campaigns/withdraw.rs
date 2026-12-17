@@ -7,10 +7,11 @@ use crate::lifecycle::{
 };
 use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_fee_recipient,
-    get_campaign_milestones, get_campaign_reserve, get_campaign_vesting, get_platform_fee,
-    get_total_raised_global, get_withdraw_release_delay_days, get_withdraw_reserve_percentage,
-    remove_emergency_withdrawal, set_campaign, set_campaign_reserve, set_total_raised_global,
-    set_withdraw_release_delay_days, set_withdraw_reserve_percentage,
+    get_campaign_milestones, get_campaign_reserve, get_campaign_token, get_campaign_vesting,
+    get_platform_fee, get_total_raised_global, get_withdraw_release_delay_days,
+    get_withdraw_reserve_percentage, remove_emergency_withdrawal, set_campaign, set_campaign_reserve,
+    set_total_raised_global, set_withdraw_release_delay_days, set_withdraw_reserve_percentage,
+    sub_token_liability,
 };
 use crate::types::CampaignReserve;
 
@@ -127,6 +128,14 @@ pub(crate) fn withdraw_funds(env: &Env, campaign_id: u32) -> Result<(), Error> {
             .ok_or(Error::Overflow)?,
     );
 
+    // #1482: the fee and creator payout leave the contract; only the withheld
+    // reserve stays behind and remains a campaign liability until released.
+    sub_token_liability(
+        env,
+        &get_campaign_token(env, campaign_id),
+        fee_amount.checked_add(creator_amount).ok_or(Error::Overflow)?,
+    );
+
     // #964: persist the payout marker before any token transfer. Previously
     // this was written after the transfers, so a malicious token could
     // re-enter while the marker still looked unset.
@@ -226,6 +235,9 @@ pub(crate) fn withdraw_reserve(env: &Env, campaign_id: u32) -> Result<(), Error>
             .checked_sub(reserve.amount)
             .ok_or(Error::Overflow)?,
     );
+
+    // #1482: the released reserve leaves the contract, clearing its liability.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), reserve.amount);
 
     // Token transfer happens after all state updates (CEI pattern).
     let client = campaign_token_client(env, campaign_id);

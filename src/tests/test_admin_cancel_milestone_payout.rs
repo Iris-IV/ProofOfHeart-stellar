@@ -66,7 +66,7 @@ fn test_admin_cancel_rejected_after_partial_milestone_payout() {
 
     // No refund path opens up either.
     let refund = client.try_claim_refund(&campaign_id, &contributor);
-    assert_eq!(refund, Err(Ok(Error::RefundNotAvailable)));
+    assert_eq!(refund, Err(Ok(Error::ValidationFailed)));
     assert_eq!(token.balance(&contributor), 0);
 }
 
