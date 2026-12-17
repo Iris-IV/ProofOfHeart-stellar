@@ -195,12 +195,9 @@ fn update_contribution_accounting(
 }
 
 /// Shared accounting helper for remaining campaign capacity (#1010).
-/// Returns `(accepted_amount, refund_amount)`.
+/// Returns the amount that fits within the remaining campaign capacity.
 /// Returns `FundingGoalReached` if the campaign is already fully funded.
-fn calculate_contribution_capacity(
-    campaign: &Campaign,
-    amount: i128,
-) -> Result<(i128, i128), Error> {
+fn calculate_contribution_capacity(campaign: &Campaign, amount: i128) -> Result<i128, Error> {
     let remaining_capacity = campaign
         .funding_goal
         .checked_sub(campaign.amount_raised)
@@ -211,12 +208,9 @@ fn calculate_contribution_capacity(
     }
 
     if amount > remaining_capacity {
-        let refund = amount
-            .checked_sub(remaining_capacity)
-            .ok_or(Error::Overflow)?;
-        Ok((remaining_capacity, refund))
+        Ok(remaining_capacity)
     } else {
-        Ok((amount, 0))
+        Ok(amount)
     }
 }
 
@@ -254,7 +248,7 @@ pub(crate) fn contribute(
     check_burst_guard(env, campaign_id, &campaign, amount)?;
 
     // Issue 2 & Issue 4: Compute accepted_amount first before running caps.
-    let (accepted_amount, refund_amount) = calculate_contribution_capacity(&campaign, amount)?;
+    let accepted_amount = calculate_contribution_capacity(&campaign, amount)?;
 
     // Caps run against accepted_amount (the portion that will actually
     // be recorded), not the full requested amount (#1440, Issue 4).
@@ -299,21 +293,11 @@ pub(crate) fn contribute(
     set_last_contribution_time(env, campaign_id, env.ledger().timestamp());
 
     let client = campaign_token_client(env, campaign_id);
-    // Transfer the full amount from contributor to contract first
-    client.transfer(&contributor, &env.current_contract_address(), &amount);
-
-    // If there's a refund, send it back immediately
-    if refund_amount > 0 {
-        client.transfer(
-            &env.current_contract_address(),
-            &contributor,
-            &refund_amount,
-        );
-        env.events().publish(
-            ("contribution_refunded", campaign_id, contributor.clone()),
-            refund_amount,
-        );
-    }
+    client.transfer(
+        &contributor,
+        &env.current_contract_address(),
+        &accepted_amount,
+    );
 
     env.events().publish(
         ("contribution_made", campaign_id, contributor),
@@ -446,7 +430,7 @@ fn apply_batch_contribution(
 
     // Issue 2 & Issue 4: Compute accepted_amount first before running caps.
     // Caps partial fill to remaining capacity or rejects with FundingGoalReached.
-    let (accepted_amount, _refund_amount) = calculate_contribution_capacity(&campaign, amount)?;
+    let accepted_amount = calculate_contribution_capacity(&campaign, amount)?;
 
     check_transaction_contribution_cap(env, accepted_amount)?;
     check_contribution_caps(&campaign, lifetime, accepted_amount)?;
@@ -516,7 +500,7 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     // left the contract, so a full refund would be paid from other
     // campaigns' balances.
     if crate::milestones::has_claimed_milestone(env, campaign_id) {
-        return Err(Error::RefundNotAvailable);
+        return Err(Error::ValidationFailed);
     }
 
     let amount = get_contribution(env, campaign_id, &contributor);

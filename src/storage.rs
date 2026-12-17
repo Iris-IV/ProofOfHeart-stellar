@@ -1783,7 +1783,10 @@ pub fn get_campaign_fee_recipient(env: &Env, campaign_id: u32) -> Option<Address
 pub fn get_penalty_debt(env: &Env, creator: &Address, token: &Address) -> i128 {
     env.storage()
         .persistent()
-        .get(&CampaignKey::CancellationPenaltyDebt(creator.clone(), token.clone()))
+        .get(&CampaignKey::CancellationPenaltyDebt(
+            creator.clone(),
+            token.clone(),
+        ))
         .unwrap_or(0)
 }
 

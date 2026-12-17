@@ -451,6 +451,50 @@ fn hostile_campaign<'a>(
     client: &ProofOfHeartClient<'a>,
     action: Option<Attack>,
 ) -> (u32, ReentrantTokenClient<'a>) {
+    hostile_campaign_with(
+        env,
+        creator,
+        contributor,
+        token_admin,
+        client,
+        action,
+        false,
+    )
+}
+
+fn hostile_milestone_campaign<'a>(
+    env: &Env,
+    creator: &Address,
+    contributor: &Address,
+    token_admin: &TokenAdminClient<'a>,
+    client: &ProofOfHeartClient<'a>,
+    action: Option<Attack>,
+) -> (u32, ReentrantTokenClient<'a>) {
+    hostile_campaign_with(env, creator, contributor, token_admin, client, action, true)
+}
+
+fn set_half_milestones(env: &Env, client: &ProofOfHeartClient, campaign_id: u32) {
+    let mut milestones = soroban_sdk::Vec::new(env);
+    for id in 1..=2u32 {
+        milestones.push_back(crate::Milestone {
+            id,
+            description: String::from_str(env, "half"),
+            payout_bps: 5000,
+            verified: false,
+        });
+    }
+    client.set_milestones(&campaign_id, &milestones);
+}
+
+fn hostile_campaign_with<'a>(
+    env: &Env,
+    creator: &Address,
+    contributor: &Address,
+    token_admin: &TokenAdminClient<'a>,
+    client: &ProofOfHeartClient<'a>,
+    action: Option<Attack>,
+    with_milestones: bool,
+) -> (u32, ReentrantTokenClient<'a>) {
     token_admin.mint(contributor, &(GOAL * 2));
 
     let campaign_id = client.create_campaign(&CreateCampaignParams {
@@ -465,6 +509,9 @@ fn hostile_campaign<'a>(
         max_contribution_per_user: 0i128,
     });
     client.verify_campaign(&campaign_id);
+    if with_milestones {
+        set_half_milestones(env, client, campaign_id);
+    }
     client.contribute(&campaign_id, contributor, &GOAL);
 
     let attacker_id = env.register(ReentrantToken, ());
@@ -609,18 +656,8 @@ fn test_withdraw_funds_reentry_cannot_claim_refund_mid_payout() {
     assert_reentry_refused(&outcome, &attacker, GOAL);
 }
 
-/// Sets up two 50% milestones, both verified, on an already-funded campaign.
-fn verified_milestones(env: &Env, admin: &Address, client: &ProofOfHeartClient, campaign_id: u32) {
-    let mut milestones = soroban_sdk::Vec::new(env);
-    for id in 1..=2u32 {
-        milestones.push_back(crate::Milestone {
-            id,
-            description: String::from_str(env, "half"),
-            payout_bps: 5000,
-            verified: false,
-        });
-    }
-    client.set_milestones(&campaign_id, &milestones);
+/// Verifies the two 50% milestones created by `hostile_milestone_campaign`.
+fn verified_milestones(admin: &Address, client: &ProofOfHeartClient, campaign_id: u32) {
     client.verify_milestone(admin, &campaign_id, &1);
     client.verify_milestone(admin, &campaign_id, &2);
 }
@@ -630,8 +667,8 @@ fn verified_milestones(env: &Env, admin: &Address, client: &ProofOfHeartClient, 
 fn test_control_unarmed_milestone_claim_pays_its_share() {
     let (env, admin, creator, contributor, _, _token, token_admin, client) = setup_env();
     let (campaign_id, token) =
-        hostile_campaign(&env, &creator, &contributor, &token_admin, &client, None);
-    verified_milestones(&env, &admin, &client, campaign_id);
+        hostile_milestone_campaign(&env, &creator, &contributor, &token_admin, &client, None);
+    verified_milestones(&admin, &client, campaign_id);
 
     client.claim_milestone(&campaign_id, &1);
 
@@ -648,7 +685,7 @@ fn test_control_unarmed_milestone_claim_pays_its_share() {
 #[test]
 fn test_claim_milestone_reentry_cannot_double_claim() {
     let (env, admin, creator, contributor, _, _token, token_admin, client) = setup_env();
-    let (campaign_id, attacker) = hostile_campaign(
+    let (campaign_id, attacker) = hostile_milestone_campaign(
         &env,
         &creator,
         &contributor,
@@ -656,7 +693,7 @@ fn test_claim_milestone_reentry_cannot_double_claim() {
         &client,
         Some(Attack::ClaimMilestone),
     );
-    verified_milestones(&env, &admin, &client, campaign_id);
+    verified_milestones(&admin, &client, campaign_id);
 
     let outcome = client.try_claim_milestone(&campaign_id, &1);
 
@@ -670,7 +707,7 @@ fn test_claim_milestone_reentry_cannot_double_claim() {
 #[test]
 fn test_claim_milestone_reentry_cannot_withdraw_everything() {
     let (env, admin, creator, contributor, _, _token, token_admin, client) = setup_env();
-    let (campaign_id, attacker) = hostile_campaign(
+    let (campaign_id, attacker) = hostile_milestone_campaign(
         &env,
         &creator,
         &contributor,
@@ -678,7 +715,7 @@ fn test_claim_milestone_reentry_cannot_withdraw_everything() {
         &client,
         Some(Attack::WithdrawFunds),
     );
-    verified_milestones(&env, &admin, &client, campaign_id);
+    verified_milestones(&admin, &client, campaign_id);
     pass_deadline(&env, &client, campaign_id);
 
     let outcome = client.try_claim_milestone(&campaign_id, &1);

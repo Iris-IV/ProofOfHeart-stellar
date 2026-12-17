@@ -164,7 +164,11 @@ pub(crate) fn cancel_emergency_withdrawal(
 
 /// Escrow still held for a campaign: the effective amount raised, less what
 /// milestone claims have already paid out (#1479).
-fn remaining_escrow(env: &Env, campaign: &crate::types::Campaign, campaign_id: u32) -> Result<i128, Error> {
+fn remaining_escrow(
+    env: &Env,
+    campaign: &crate::types::Campaign,
+    campaign_id: u32,
+) -> Result<i128, Error> {
     let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
     let mut claimed_total: i128 = 0;
     for ms in milestones.iter() {
