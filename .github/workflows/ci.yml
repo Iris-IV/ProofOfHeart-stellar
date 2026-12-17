@@ -32,9 +32,9 @@
 #             job below 80% line coverage (`--fail-under-lines 80`), then
 #             uploaded to Codecov (an upload failure also fails the job).
 #
-#   wasm      Release build for `wasm32-unknown-unknown`, Binaryen wasm-opt
-#             (`make wasm-opt`; the job fails if wasm-opt is missing, #1634),
-#             then scripts/check-wasm.sh: WASM structure (wasm-tools), Soroban
+#   wasm      Install Binaryen, then `make check-wasm` (#1635): release build,
+#             wasm-opt (fails if wasm-opt is missing, #1634), then
+#             scripts/check-wasm.sh for WASM structure (wasm-tools), Soroban
 #             spec and env-meta sections, and size within 5% of
 #             .github/wasm-size-baseline.txt (#1258). The .wasm is attached to
 #             the run as the `proof_of_heart.wasm` artifact.
@@ -81,21 +81,30 @@ jobs:
       - name: API reference covers every entrypoint
         run: python3 scripts/gen-api-docs.py --check
 
-  # Formatting is enforced; clippy runs with zero warnings denied (#1259).
+  # Issue #1635: call `make lint` so the workflow and Makefile stay in sync.
+  # `make lint` = fmt-check + clippy (zero-warning policy, #1259).
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           cache-all-targets: "true"
-      - run: cargo fmt --all -- --check
-      # Issue #1259: zero-warning clippy policy, same command as `make clippy`.
-      - name: Clippy (deny warnings)
-        run: make clippy
+      - run: make lint
+
+  # Issue #760: Run doc tests to ensure rustdoc examples stay valid.
+  # Issue #1635: call `make test` so the workflow and Makefile stay in sync.
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: make test
 
   # Issue #471: audit the dependency tree for known vulnerabilities on every
   # PR/push. Fails the build if any advisory applies to a locked version.
@@ -112,54 +121,14 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
           cache-all-targets: "true"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit --ignore RUSTSEC-2026-0009 --ignore RUSTSEC-2025-0001 --ignore RUSTSEC-2025-0056 --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0097
-
-  # Issue #760: Run doc tests to ensure rustdoc examples stay valid.
-  test:
-    name: Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --features testutils
-
-  build-wasm:
-    name: WASM Build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-all-targets: "true"
-      - run: cargo test --features testutils
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: wasm32-unknown-unknown
-      - run: cargo clippy -- -D warnings
-
-  wasm-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - run: cargo test --doc --features testutils
+      - run: make audit
 
   # Issues #1216/#1331: Assert that contract methods stay within the CPU and
   # memory thresholds in src/tests/test_gas_budget.rs (see docs/gas.md). Any
@@ -209,16 +178,15 @@ jobs:
 
   # Issue #1258: build the release contract WASM and validate it -- module
   # structure (wasm-tools), Soroban spec/env-meta sections, and binary size
-  # against .github/wasm-size-baseline.txt (5% budget). The same checks run
-  # locally via `make check-wasm`. Update the baseline in the same PR when a
-  # size increase is expected.
-  # Issue #1634: install Binaryen and run wasm-opt before the size check.
-  # `make wasm-opt` exits 1 when CI=true and the binary is missing, so a
-  # skipped optimization cannot be compared to the baseline.
+  # against .github/wasm-size-baseline.txt (5% budget).
+  # Issue #1635: call `make check-wasm` so the workflow and Makefile stay in sync.
+  # Issue #1634: install Binaryen first. `make check-wasm` runs `make wasm-opt`,
+  # which exits 1 when CI=true and wasm-opt is missing, so a skipped
+  # optimization cannot be compared to the baseline.
   wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -230,10 +198,7 @@ jobs:
           tool: wasm-tools
       - name: Install Binaryen (wasm-opt)
         run: sudo apt-get update && sudo apt-get install -y binaryen
-      - run: cargo build --target wasm32-unknown-unknown --release
-      - name: Optimize WASM
-        run: make wasm-opt
-      - run: ./scripts/check-wasm.sh
+      - run: make check-wasm
       - name: Generate contract interface spec (JSON)
         run: |
           stellar contract info interface \
