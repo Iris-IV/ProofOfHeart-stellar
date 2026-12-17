@@ -25,7 +25,7 @@ fn test_migrate_success() {
 fn test_migrate_wrong_version_fails() {
     let (_, admin, _, _, _, _, _, client) = setup_env();
     let result = client.try_migrate(&admin, &99u32);
-    assert_eq!(result.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(result.unwrap_err().unwrap(), Error::VersionMismatch);
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn test_migrate_double_run_fails() {
     });
     client.migrate(&admin, &0u32);
     let result = client.try_migrate(&admin, &0u32);
-    assert_eq!(result.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(result.unwrap_err().unwrap(), Error::VersionMismatch);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn test_get_campaigns_by_category_capped_at_list_max_limit() {
     let result = client.get_campaigns_by_category(&Category::Learner, &0u32, &1000u32);
     // `LIST_MAX_LIMIT` grew from 20 to 50 (see src/lib.rs); the test seeds 60
     // campaigns and requests 1000, so the expected count is the cap itself.
-    assert_eq!(result.0.len(), crate::LIST_MAX_LIMIT as u32);
+    assert_eq!(result.0.len(), crate::LIST_MAX_LIMIT);
 }
 
 #[test]

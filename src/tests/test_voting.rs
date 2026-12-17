@@ -1161,14 +1161,19 @@ fn cancelled_campaign_with_voters(
 }
 
 #[test]
-fn test_purge_voting_state_rejects_oversized_batch() {
+fn test_purge_voting_state_rejects_invalid_cursor_or_limit() {
     let (env, _admin, creator, _c1, _c2, _token, token_admin, client) = setup_env();
-    let (campaign_id, _) = cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 1);
+    let (campaign_id, voters) =
+        cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 2);
 
-    // 51 voters exceeds the MAX_VOTERS_PER_CALL = 50 cap.
-    let oversized = make_voters(&env, 51);
-    let res = client.try_purge_voting_state(&campaign_id, &oversized, &true);
-    assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
+    let res_zero_limit = client.try_purge_voting_state(&campaign_id, &voters, &0, &0, &true);
+    assert_eq!(
+        res_zero_limit.unwrap_err().unwrap(),
+        Error::ValidationFailed
+    );
+
+    let res_oob_start = client.try_purge_voting_state(&campaign_id, &voters, &2, &50, &true);
+    assert_eq!(res_oob_start.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
 #[test]
@@ -1177,7 +1182,7 @@ fn test_purge_voting_state_rejects_empty_batch() {
     let (campaign_id, _) = cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 1);
 
     let empty: Vec<Address> = Vec::new(&env);
-    let res = client.try_purge_voting_state(&campaign_id, &empty, &true);
+    let res = client.try_purge_voting_state(&campaign_id, &empty, &0, &50, &true);
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
@@ -1192,7 +1197,8 @@ fn test_purge_voting_state_non_finalize_keeps_aggregate() {
 
     // Non-final batch — HasVoted for the supplied voter is cleared.
     // The aggregate vote counts were already purged by cancel_campaign.
-    client.purge_voting_state(&campaign_id, &batch, &false);
+    let next = client.purge_voting_state(&campaign_id, &batch, &0, &50, &false);
+    assert_eq!(next, None);
 
     assert!(!client.has_voted(&campaign_id, &voters.get(0).unwrap()));
     assert!(client.has_voted(&campaign_id, &voters.get(1).unwrap()));
@@ -1205,7 +1211,8 @@ fn test_purge_voting_state_finalize_clears_aggregate() {
     let (campaign_id, voters) =
         cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 2);
 
-    client.purge_voting_state(&campaign_id, &voters, &true);
+    let next = client.purge_voting_state(&campaign_id, &voters, &0, &50, &true);
+    assert_eq!(next, None);
 
     for voter in voters.iter() {
         assert!(!client.has_voted(&campaign_id, &voter));
@@ -1220,27 +1227,43 @@ fn test_purge_voting_state_split_batches_then_finalize() {
     let (campaign_id, voters) =
         cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 4);
 
-    let mut first: Vec<Address> = Vec::new(&env);
-    first.push_back(voters.get(0).unwrap());
-    first.push_back(voters.get(1).unwrap());
-
-    let mut second: Vec<Address> = Vec::new(&env);
-    second.push_back(voters.get(2).unwrap());
-    second.push_back(voters.get(3).unwrap());
-
-    client.purge_voting_state(&campaign_id, &first, &false);
+    let next = client.purge_voting_state(&campaign_id, &voters, &0, &2, &false);
+    assert_eq!(next, Some(2));
     assert_eq!(
         client.get_approve_votes(&campaign_id),
         0,
         "aggregate was already purged by cancel_campaign"
     );
 
-    client.purge_voting_state(&campaign_id, &second, &true);
+    let next = client.purge_voting_state(&campaign_id, &voters, &2, &2, &true);
+    assert_eq!(next, None);
 
     for voter in voters.iter() {
         assert!(!client.has_voted(&campaign_id, &voter));
     }
     assert_eq!(client.get_approve_votes(&campaign_id), 0);
+}
+
+#[test]
+fn test_purge_voting_state_120_voters_across_calls() {
+    let (env, _admin, creator, _c1, _c2, _token, token_admin, client) = setup_env();
+    let (campaign_id, voters) =
+        cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 120);
+
+    let cursor_1 = client.purge_voting_state(&campaign_id, &voters, &0, &50, &true);
+    assert_eq!(cursor_1, Some(50));
+
+    let cursor_2 = client.purge_voting_state(&campaign_id, &voters, &50, &50, &true);
+    assert_eq!(cursor_2, Some(100));
+
+    let cursor_3 = client.purge_voting_state(&campaign_id, &voters, &100, &50, &true);
+    assert_eq!(cursor_3, None);
+
+    for voter in voters.iter() {
+        assert!(!client.has_voted(&campaign_id, &voter));
+    }
+    assert_eq!(client.get_approve_votes(&campaign_id), 0);
+    assert_eq!(client.get_reject_votes(&campaign_id), 0);
 }
 
 #[test]

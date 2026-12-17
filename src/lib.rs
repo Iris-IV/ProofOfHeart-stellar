@@ -129,7 +129,10 @@ impl ProofOfHeart {
     /// Admin: allow or disallow a token as a campaign currency (#784).
     ///
     /// Disallowing affects only future campaigns; existing ones keep the
-    /// currency they were created with.
+    /// currency they were created with. #1482: this stays allowed even while
+    /// campaigns still hold balances in the token, but those balances can never
+    /// be swept by `rescue_stranded_tokens`, which subtracts the per-token
+    /// campaign liability from the contract balance first.
     pub fn set_token_allowed(env: Env, token: Address, allowed: bool) -> Result<(), Error> {
         admin::set_token_allowed_fn(&env, token, allowed)
     }
@@ -274,9 +277,11 @@ impl ProofOfHeart {
     }
 
     /// Admin: rescues stranded foreign tokens accidentally sent to the
-    /// contract (#1037). Only non-escrow tokens may be rescued: `token` must
-    /// differ from the platform token and must not be on the campaign-currency
-    /// allowlist. Emits `stranded_tokens_rescued`.
+    /// contract (#1037). Only genuinely stranded tokens may be rescued:
+    /// `token` must differ from the platform token and must not be on the
+    /// campaign-currency allowlist, and the amount may not exceed the contract
+    /// balance above the tokens owed to campaigns in that currency (#1482).
+    /// Emits `stranded_tokens_rescued`.
     pub fn rescue_stranded_tokens(
         env: Env,
         admin: Address,
@@ -721,8 +726,10 @@ impl ProofOfHeart {
         admin::resume_campaign(&env, campaign_id, caller)
     }
 
-    /// Admin: deletes per-voter records for `voters` on `campaign_id` to reclaim
-    /// storage; `finalize_aggregate` also clears the campaign's vote tallies.
+    /// Admin: deletes per-voter records for `voters` starting at `start` (up to
+    /// `limit`, capped at 50) on `campaign_id` to reclaim storage, returning the
+    /// next cursor (`None` when all voters are processed); `finalize_aggregate`
+    /// also clears the campaign's vote tallies once the final page finishes.
     ///
     /// # Errors
     /// * `NotAuthorized` — Caller is not the stored admin.
@@ -730,9 +737,11 @@ impl ProofOfHeart {
         env: Env,
         campaign_id: u32,
         voters: soroban_sdk::Vec<Address>,
+        start: u32,
+        limit: u32,
         finalize_aggregate: bool,
-    ) -> Result<(), Error> {
-        admin::purge_voting_state(&env, campaign_id, voters, finalize_aggregate)
+    ) -> Result<Option<u32>, Error> {
+        admin::purge_voting_state(&env, campaign_id, voters, start, limit, finalize_aggregate)
     }
 
     // ── Admin: pause / creation gate ─────────────────────────────────────────

@@ -824,16 +824,6 @@ Total: 60 documented publish() call sites
 
 ---
 
-### `contribution_refunded`
-
-| Field  | Value |
-|--------|-------|
-| Topics | `("contribution_refunded", campaign_id: u32, contributor: Address)` |
-| Data   | `refund_amount: i128` |
-| Source | `src/contributions.rs` — `claim_refund()` |
-
----
-
 ### `emergency_withdrawal_proposed`
 
 | Field  | Value |

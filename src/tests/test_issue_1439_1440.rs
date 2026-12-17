@@ -6,7 +6,7 @@
 
 use super::helpers::*;
 use crate::{Category, Error};
-use soroban_sdk::String;
+use soroban_sdk::{String, TryFromVal};
 
 // ── #1439: personal cap uses lifetime basis ───────────────────────────────────
 
@@ -198,4 +198,42 @@ fn test_cap_exceeded_even_after_partial_fill_is_rejected() {
     let res = client.try_contribute(&campaign_id, &contributor, &150);
     assert_eq!(res, Err(Ok(Error::ContributionCapExceeded)));
     assert_eq!(client.get_contribution(&campaign_id, &contributor), 50);
+}
+
+// ── #1487: over-subscribed contributions transfer only the accepted amount ────
+
+#[test]
+fn test_over_subscribed_contribution_transfers_only_accepted_amount() {
+    let (env, _admin, creator, contributor1, contributor2, token, token_admin, client) =
+        setup_env();
+    token_admin.mint(&contributor1, &1_000);
+    token_admin.mint(&contributor2, &1_000);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Partial contribution"),
+        String::from_str(&env, "Only accepted funds enter escrow"),
+        1_000,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &800);
+
+    client.contribute(&campaign_id, &contributor2, &500);
+
+    assert_eq!(client.get_contribution(&campaign_id, &contributor2), 200);
+    assert_eq!(token.balance(&contributor2), 800);
+    assert_eq!(token.balance(&client.address), 1_000);
+    let refund_topic = String::from_str(&env, "contribution_refunded");
+    assert!(!env.events().all().iter().any(|(_, topics, _)| {
+        topics
+            .get(0)
+            .and_then(|v| String::try_from_val(&env, &v).ok())
+            .map(|topic| topic == refund_topic)
+            .unwrap_or(false)
+    }));
 }

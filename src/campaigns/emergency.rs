@@ -34,9 +34,9 @@ use soroban_sdk::{Address, Env};
 use crate::errors::Error;
 use crate::lifecycle::{assert_admin, campaign_token_client, get_campaign_or_error};
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_emergency_withdrawal,
-    get_total_raised_global, remove_emergency_withdrawal, set_campaign, set_emergency_withdrawal,
-    set_total_raised_global,
+    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
+    get_emergency_withdrawal, get_total_raised_global, remove_emergency_withdrawal, set_campaign,
+    set_emergency_withdrawal, set_total_raised_global, sub_token_liability,
 };
 use crate::types::EmergencyWithdrawal;
 
@@ -164,7 +164,11 @@ pub(crate) fn cancel_emergency_withdrawal(
 
 /// Escrow still held for a campaign: the effective amount raised, less what
 /// milestone claims have already paid out (#1479).
-fn remaining_escrow(env: &Env, campaign: &crate::types::Campaign, campaign_id: u32) -> Result<i128, Error> {
+fn remaining_escrow(
+    env: &Env,
+    campaign: &crate::types::Campaign,
+    campaign_id: u32,
+) -> Result<i128, Error> {
     let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
     let mut claimed_total: i128 = 0;
     for ms in milestones.iter() {
@@ -279,6 +283,10 @@ pub(crate) fn execute_emergency_withdrawal(
         total_raised.checked_sub(amount).ok_or(Error::Overflow)?,
     );
 
+    // #1482: the recovered escrow leaves the contract, so it stops backing a
+    // campaign liability in this token.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), amount);
+
     // Interaction last.
     let client = campaign_token_client(env, campaign_id);
     client.transfer(&env.current_contract_address(), &pending.recipient, &amount);
@@ -293,11 +301,18 @@ pub(crate) fn execute_emergency_withdrawal(
 
 /// Rescues stranded foreign tokens accidentally sent to the contract (#1037).
 ///
-/// Only non-escrow tokens may be rescued: `token` must differ from the
+/// Only genuinely stranded tokens may be rescued: `token` must differ from the
 /// platform token and must not be on the campaign-currency allowlist
-/// (allowlisted tokens may be live campaign escrow). Contributor funds are
-/// never reachable via this path. Reuses `ValidationFailed` (error enum is
-/// at the 50-case XDR cap, so no new variant is introduced).
+/// (allowlisted tokens may be live campaign escrow).
+///
+/// #1482: the allowlist alone is not enough. Delisting a token
+/// (`set_token_allowed(token, false)`) must never turn the escrow, reserves
+/// and revenue pools that campaigns still hold in that token into something
+/// rescue can sweep. The contract therefore keeps a per-token liability — the
+/// sum of balances owed to campaigns denominated in it — and rescue may only
+/// move the balance *above* that figure. Contributor funds are never
+/// reachable via this path. Reuses `ValidationFailed` (error enum is at the
+/// 50-case XDR cap, so no new variant is introduced).
 pub(crate) fn rescue_stranded_tokens(
     env: &Env,
     admin: Address,
@@ -313,6 +328,15 @@ pub(crate) fn rescue_stranded_tokens(
         return Err(Error::ValidationFailed);
     }
     if crate::storage::is_token_allowed(env, &token) {
+        return Err(Error::ValidationFailed);
+    }
+    // #1482: only the part of the balance that exceeds the tokens owed to
+    // campaigns in this currency is truly stranded. This holds whether or not
+    // the token is still allowlisted, so delisting cannot expose live balances.
+    let balance = soroban_sdk::token::Client::new(env, &token)
+        .balance(&env.current_contract_address());
+    let excess = balance.saturating_sub(crate::storage::get_token_liability(env, &token));
+    if amount > excess {
         return Err(Error::ValidationFailed);
     }
     bump_instance_ttl(env);

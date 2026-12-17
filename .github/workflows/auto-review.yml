@@ -16,7 +16,7 @@ permissions:
 #     2. Leave a single warm, constructive comment otherwise.
 #   Uses DeepSeek to check if diff addresses the linked issue.
 #   Uses GitHub GraphQL closingIssuesReferences for accurate linking.
-#   Waits for CI (basic, audit, test) to pass before attempting merge.
+#   Waits for CI (check, audit, Unit Tests) to pass before attempting merge.
 
 jobs:
   # Wait for the three mandatory CI gates before this workflow may merge.
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.pull_request.state == 'open' && github.event.pull_request.draft == false
     steps:
-      - name: Wait for required CI checks (basic, audit, test)
+      - name: Wait for required CI checks (check, audit, Unit Tests)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ github.event.pull_request.number }}
@@ -32,7 +32,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          REQUIRED_CHECKS="basic audit test"
+          REQUIRED_CHECKS=("check" "audit" "Unit Tests")
           MAX_WAIT=1200  # 20 minutes
           POLL_INTERVAL=30
           ELAPSED=0
@@ -42,7 +42,7 @@ jobs:
           while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
             ALL_DONE=true
             ALL_PASS=true
-            for CHECK in $REQUIRED_CHECKS; do
+            for CHECK in "${REQUIRED_CHECKS[@]}"; do
               STATUS=$(gh api \
                 "/repos/$REPO/commits/$HEAD_SHA/check-runs" \
                 --jq "[.check_runs[] | select(.name == \"$CHECK\")] | sort_by(.started_at) | last | {status: .status, conclusion: .conclusion}" \
