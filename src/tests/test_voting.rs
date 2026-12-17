@@ -1167,7 +1167,10 @@ fn test_purge_voting_state_rejects_invalid_cursor_or_limit() {
         cancelled_campaign_with_voters(&env, &client, &creator, &token_admin, 2);
 
     let res_zero_limit = client.try_purge_voting_state(&campaign_id, &voters, &0, &0, &true);
-    assert_eq!(res_zero_limit.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(
+        res_zero_limit.unwrap_err().unwrap(),
+        Error::ValidationFailed
+    );
 
     let res_oob_start = client.try_purge_voting_state(&campaign_id, &voters, &2, &50, &true);
     assert_eq!(res_oob_start.unwrap_err().unwrap(), Error::ValidationFailed);
