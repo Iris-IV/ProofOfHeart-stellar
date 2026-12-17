@@ -62,7 +62,7 @@ fn create_campaign_inner(
     params.creator.require_auth();
     require_not_paused(env)?;
     if get_creation_disabled(env) {
-        return Err(Error::CreationDisabled);
+        return Err(Error::ValidationFailed);
     }
 
     let CreateCampaignParams {

@@ -457,7 +457,7 @@ pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> R
     ensure_admin!(env, &admin);
     let current = get_version(env);
     if current != expected_old_version {
-        return Err(Error::ValidationFailed);
+        return Err(Error::VersionMismatch);
     }
     set_version(env, crate::CONTRACT_VERSION);
     env.events().publish(

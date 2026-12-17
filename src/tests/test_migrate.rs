@@ -38,7 +38,7 @@ fn test_migrate_rejects_wrong_expected_version() {
 
     // Attempt migration with wrong expected version
     let result = client.try_migrate(&admin, &2);
-    assert_eq!(result.unwrap_err().unwrap(), Error::ValidationFailed);
+    assert_eq!(result.unwrap_err().unwrap(), Error::VersionMismatch);
 
     // Version should remain unchanged
     let version_after = client.get_version();
