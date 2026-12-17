@@ -453,18 +453,70 @@ pub(crate) fn set_max_campaign_funding_goal_fn(
     Ok(())
 }
 
-pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
+pub(crate) struct MigrationStep {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub run: fn(&Env) -> Result<(), Error>,
+}
+
+fn noop_migration(_env: &Env) -> Result<(), Error> {
+    Ok(())
+}
+
+const MIGRATION_STEPS: &[MigrationStep] = &[
+    MigrationStep {
+        from_version: 0,
+        to_version: 1,
+        run: noop_migration,
+    },
+    MigrationStep {
+        from_version: 1,
+        to_version: 2,
+        run: noop_migration,
+    },
+];
+
+pub(crate) fn migrate_with_steps(
+    env: &Env,
+    admin: Address,
+    expected_old_version: u32,
+    target_version: u32,
+    steps: &[MigrationStep],
+) -> Result<(), Error> {
     ensure_admin!(env, &admin);
     let current = get_version(env);
     if current != expected_old_version {
         return Err(Error::VersionMismatch);
     }
-    set_version(env, crate::CONTRACT_VERSION);
-    env.events().publish(
-        ("migrated",),
-        (expected_old_version, crate::CONTRACT_VERSION),
-    );
+    if current >= target_version {
+        return Err(Error::ValidationFailed);
+    }
+
+    let mut v = current;
+    while v < target_version {
+        let step = steps
+            .iter()
+            .find(|s| s.from_version == v && s.to_version == v + 1)
+            .ok_or(Error::ValidationFailed)?;
+        (step.run)(env)?;
+        v += 1;
+    }
+
+    bump_instance_ttl(env);
+    set_version(env, target_version);
+    env.events()
+        .publish(("migrated",), (expected_old_version, target_version));
     Ok(())
+}
+
+pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
+    migrate_with_steps(
+        env,
+        admin,
+        expected_old_version,
+        crate::CONTRACT_VERSION,
+        MIGRATION_STEPS,
+    )
 }
 
 pub(crate) fn propose_token_update(
