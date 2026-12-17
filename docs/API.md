@@ -79,7 +79,10 @@ set_token_allowed(token: Address, allowed: bool) -> Result<(), Error>
 Admin: allow or disallow a token as a campaign currency (#784).
 
 Disallowing affects only future campaigns; existing ones keep the
-currency they were created with.
+currency they were created with. #1482: this stays allowed even while
+campaigns still hold balances in the token, but those balances can never
+be swept by `rescue_stranded_tokens`, which subtracts the per-token
+campaign liability from the contract balance first.
 
 - **Auth:** stored `admin` (from `get_admin`) (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:** returns `Result<_, Error>`; see `src/errors.rs` for the full code list.
@@ -106,10 +109,7 @@ Contributes `amount` of the campaign's currency from `contributor` to
 `campaign_id`. Requires `contributor`'s authorization.
 
 Reverts if the contract is paused, the campaign is not active or past its
-deadline, or `amount` breaks a global, campaign or personal cap. An oversized
-single contribution or a burst of contributions in one ledger is rejected with
-`ContributionRejectedByAnomalyGuard` — this does **not** pause the contract
-(#1432).
+deadline, or `amount` breaks a global, campaign or personal cap.
 
 - **Auth:** `contributor` (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:** returns `Result<_, Error>`; see `src/errors.rs` for the full code list.
@@ -270,9 +270,11 @@ rescue_stranded_tokens(admin: Address, token: Address, to: Address, amount: i128
 ```
 
 Admin: rescues stranded foreign tokens accidentally sent to the
-contract (#1037). Only non-escrow tokens may be rescued: `token` must
-differ from the platform token and must not be on the campaign-currency
-allowlist. Emits `stranded_tokens_rescued`.
+contract (#1037). Only genuinely stranded tokens may be rescued:
+`token` must differ from the platform token and must not be on the
+campaign-currency allowlist, and the amount may not exceed the contract
+balance above the tokens owed to campaigns in that currency (#1482).
+Emits `stranded_tokens_rescued`.
 
 - **Auth:** `admin` (must match stored admin) (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:** returns `Result<_, Error>`; see `src/errors.rs` for the full code list.
@@ -789,11 +791,13 @@ must authorize and be either the campaign creator or the admin.
 ### purge_voting_state
 
 ```rust
-purge_voting_state(campaign_id: u32, voters: soroban_sdk::Vec<Address>, finalize_aggregate: bool) -> Result<(), Error>
+purge_voting_state(campaign_id: u32, voters: soroban_sdk::Vec<Address>, start: u32, limit: u32, finalize_aggregate: bool) -> Result<Option<u32>, Error>
 ```
 
-Admin: deletes per-voter records for `voters` on `campaign_id` to reclaim
-storage; `finalize_aggregate` also clears the campaign's vote tallies.
+Admin: deletes per-voter records for `voters` starting at `start` (up to
+`limit`, capped at 50) on `campaign_id` to reclaim storage, returning the
+next cursor (`None` when all voters are processed); `finalize_aggregate`
+also clears the campaign's vote tallies once the final page finishes.
 
 - **Auth:** stored `admin` (from `get_admin`) (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:**

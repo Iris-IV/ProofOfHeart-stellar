@@ -48,7 +48,7 @@ This contract uses Soroban `Address::require_auth()` checks to ensure only the c
 | `set_min_voting_balance(admin, min_balance)` | `admin` (must match stored admin) |
 | `set_creation_disabled(disabled)` | stored `admin` (from `get_admin`) |
 | `resume_campaign(campaign_id, caller)` | `caller` (must be `campaign.creator` or stored `admin`) |
-| `purge_voting_state(campaign_id, voters, finalize_aggregate)` | stored `admin` (from `get_admin`) |
+| `purge_voting_state(campaign_id, voters, start, limit, finalize_aggregate)` | stored `admin` (from `get_admin`) |
 | `set_personal_cap(campaign_id, contributor, amount)` | `contributor` |
 | `remove_personal_cap(campaign_id, contributor)` | `contributor` |
 | `extend_campaign_deadline(campaign_id, additional_days)` | `campaign.creator` |

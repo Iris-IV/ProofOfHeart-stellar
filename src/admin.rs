@@ -640,8 +640,10 @@ pub(crate) fn purge_voting_state(
     env: &Env,
     campaign_id: u32,
     voters: Vec<Address>,
+    start: u32,
+    limit: u32,
     finalize_aggregate: bool,
-) -> Result<(), Error> {
+) -> Result<Option<u32>, Error> {
     ensure_admin!(env);
 
     let campaign = get_campaign_or_error(env, campaign_id)?;
@@ -649,26 +651,30 @@ pub(crate) fn purge_voting_state(
         return Err(Error::ValidationFailed);
     }
 
-    if voters.is_empty() {
+    if voters.is_empty() || limit == 0 || start >= voters.len() {
         return Err(Error::ValidationFailed);
     }
 
     const MAX_VOTERS_PER_CALL: u32 = 50;
-    if voters.len() > MAX_VOTERS_PER_CALL {
-        return Err(Error::ValidationFailed);
+    let effective_limit = limit.min(MAX_VOTERS_PER_CALL);
+    let end = start.saturating_add(effective_limit).min(voters.len());
+
+    bump_instance_ttl(env);
+    for idx in start..end {
+        if let Some(voter) = voters.get(idx) {
+            remove_has_voted(env, campaign_id, &voter);
+        }
     }
 
-    for voter in voters.iter() {
-        remove_has_voted(env, campaign_id, &voter);
-    }
+    let next_cursor = if end < voters.len() { Some(end) } else { None };
 
-    if finalize_aggregate {
+    if finalize_aggregate && next_cursor.is_none() {
         remove_voting_state(env, campaign_id);
         env.events()
             .publish(("voting_state_purged", campaign_id), ());
     }
 
-    Ok(())
+    Ok(next_cursor)
 }
 
 pub(crate) fn resume_campaign(env: &Env, campaign_id: u32, caller: Address) -> Result<(), Error> {
