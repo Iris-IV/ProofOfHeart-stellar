@@ -25,6 +25,11 @@
    - When a contribution overshoots the campaign goal, only the accepted portion (the amount that fits within remaining capacity) is counted against the cap.
    - A contributor whose cap would allow the accepted portion will not be rejected even if the full requested amount would exceed the cap.
 
+5. **Anomaly & Burst Guard Thresholds**:
+   - **Single-contribution cap (200% of goal)**: A single `contribute()` request whose requested `amount` strictly exceeds `200%` of the campaign's `funding_goal` (`amount * 10_000 > funding_goal * 20_000`) is rejected before partial-fill clamping.
+   - **Per-ledger burst limit (10 contributions per ledger above 50% raised)**: Once a campaign's `amount_raised` strictly exceeds `50%` of its `funding_goal` (`amount_raised * 10_000 > funding_goal * 5_000`), at most `10` contributions to that campaign are allowed within the same ledger sequence. At or below `50%` raised, the per-ledger burst counter is skipped. The counter resets on the next ledger.
+   - **Error returned**: Both anomaly guard checks return `Error::ContributionRejectedByAnomalyGuard` (code `52`). The contract is **not** paused; only the offending transaction is rejected and rolled back.
+
 ---
 
 ## Worked Examples
