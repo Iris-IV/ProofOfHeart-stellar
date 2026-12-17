@@ -24,8 +24,11 @@ fi
 if command -v wasm-tools >/dev/null 2>&1; then
   wasm-tools validate "$WASM_PATH"
   echo "wasm-tools validate: OK"
+elif [ "${CI:-}" = "true" ]; then
+  echo "::error::wasm-tools is not installed. Install it in the CI workflow (e.g. cargo install wasm-tools) so structural validation is never skipped."
+  exit 1
 else
-  echo "wasm-tools not installed; skipping structural validation."
+  echo "wasm-tools not installed; skipping structural validation (local run only)."
 fi
 
 for section in contractspecv0 contractenvmetav0; do
