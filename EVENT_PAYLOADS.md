@@ -515,7 +515,7 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 | Field  | Value |
 |--------|-------|
 | Topics | `("campaign_vote_cast", campaign_id: u32, voter: Address)` |
-| Data   | `(approve: bool, weight: i128)` — unit weight (`1`) under 1-address-1-vote (#469) |
+| Data   | `(approve: bool, weight: i128)` — the dynamic weight actually added to the tally (`balance + net contribution history`, #1054), snapshotted at vote time (#967) |
 | Source | `src/voting.rs` — `cast_vote()` |
 
 ---
@@ -607,7 +607,7 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 | Field  | Value |
 |--------|-------|
 | Topics | `("campaign_delegated_vote_cast", campaign_id: u32, delegate: Address)` |
-| Data   | `(delegator: Address, approve: bool)` |
+| Data   | `(delegator: Address, approve: bool, weight: i128)` — weight actually added to the tally |
 | Source | `src/voting.rs` — `cast_delegated_vote()` |
 
 ---

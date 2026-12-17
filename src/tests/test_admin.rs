@@ -279,6 +279,7 @@ fn test_token_swap_succeeds_after_all_campaigns_terminal() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
 
     let new_token_address = env.register_stellar_asset_contract(admin.clone());
@@ -476,7 +477,7 @@ fn test_init_preserves_all_config_state() {
     assert_eq!(client.get_token(), token.address);
     assert_eq!(client.get_platform_fee(), 300);
     assert_eq!(client.get_campaign_count(), 0);
-    assert_eq!(client.get_version(), 1);
+    assert_eq!(client.get_version(), 2);
     assert_eq!(
         client.get_min_votes_quorum(),
         crate::voting::DEFAULT_MIN_VOTES_QUORUM
@@ -667,6 +668,7 @@ fn test_campaign_fee_override_zero_percent() {
     client.verify_campaign(&campaign_id);
     client.set_campaign_fee_override(&campaign_id, &admin, &0);
     client.contribute(&campaign_id, &contributor1, &1000);
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
 
     assert_eq!(token.balance(&admin), 0);
@@ -692,6 +694,7 @@ fn test_campaign_fee_override_custom_percent() {
     client.verify_campaign(&campaign_id);
     client.set_campaign_fee_override(&campaign_id, &admin, &100);
     client.contribute(&campaign_id, &contributor1, &1000);
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
 
     assert_eq!(token.balance(&admin), 10);
@@ -716,6 +719,7 @@ fn test_campaign_fee_override_default_unchanged() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
 
     assert_eq!(token.balance(&admin), 30);
@@ -870,44 +874,24 @@ fn test_category_duration_cap_non_admin_rejected() {
 fn test_pause_non_admin_rejected() {
     let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
 
-    let impostor = Address::generate(&env);
-    env.mock_auths(&[soroban_sdk::testutils::Auth {
-        address: &impostor,
-        invocation: &soroban_sdk::testutils::AuthInvocation {
-            function: soroban_sdk::testutils::AuthFunction::ContractFn(
-                soroban_sdk::testutils::AuthContractFn {
-                    contract: client.address.clone(),
-                    function_name: "pause".into_val(&env),
-                    args: (&).into_val(&env),
-                },
-            ),
-            sub_invocations: (&).into_val(&env),
-        },
-    }]);
+    // `pause` authorizes the stored admin, so an impostor's signature cannot
+    // satisfy the call. Authorizing nobody makes the attempt fail.
+    env.mock_auths(&[]);
     let res = client.try_pause();
-    assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+    assert!(res.is_err());
+    assert!(!client.is_paused());
 }
 
 #[test]
 fn test_update_platform_fee_non_admin_rejected() {
     let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
 
-    let impostor = Address::generate(&env);
-    env.mock_auths(&[soroban_sdk::testutils::Auth {
-        address: &impostor,
-        invocation: &soroban_sdk::testutils::AuthInvocation {
-            function: soroban_sdk::testutils::AuthFunction::ContractFn(
-                soroban_sdk::testutils::AuthContractFn {
-                    contract: client.address.clone(),
-                    function_name: "update_platform_fee".into_val(&env),
-                    args: (500u32,).into_val(&env),
-                },
-            ),
-            sub_invocations: (&).into_val(&env),
-        },
-    }]);
+    // `update_platform_fee` authorizes the stored admin; without admin auth
+    // the impostor's call cannot go through.
+    env.mock_auths(&[]);
     let res = client.try_update_platform_fee(&500);
-    assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+    assert!(res.is_err());
+    assert_eq!(client.get_platform_fee(), 300);
 }
 
 #[test]
@@ -916,19 +900,189 @@ fn test_initiate_admin_transfer_non_admin_rejected() {
 
     let impostor = Address::generate(&env);
     let target = Address::generate(&env);
-    env.mock_auths(&[soroban_sdk::testutils::Auth {
+    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
         address: &impostor,
-        invocation: &soroban_sdk::testutils::AuthInvocation {
-            function: soroban_sdk::testutils::AuthFunction::ContractFn(
-                soroban_sdk::testutils::AuthContractFn {
-                    contract: client.address.clone(),
-                    function_name: "initiate_admin_transfer".into_val(&env),
-                    args: (&impostor, &target).into_val(&env),
-                },
-            ),
-            sub_invocations: (&).into_val(&env),
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "initiate_admin_transfer",
+            args: (&impostor, &target).into_val(&env),
+            sub_invokes: &[],
         },
     }]);
     let res = client.try_initiate_admin_transfer(&impostor, &target);
     assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+}
+
+// ── Coverage for previously-unexercised admin/query entrypoints ─────────────
+
+#[test]
+fn test_emergency_pause_signers_set_read_and_replace() {
+    let (env, admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    assert!(client.get_emergency_pause_signers().is_empty());
+
+    let signer1 = Address::generate(&env);
+    let signer2 = Address::generate(&env);
+    client.set_emergency_pause_signers(&admin, &soroban_sdk::vec![&env, signer1.clone()]);
+    assert_eq!(
+        client.get_emergency_pause_signers(),
+        soroban_sdk::vec![&env, signer1.clone()]
+    );
+
+    // Replacing the set is the only way to "remove" a signer; the old one must
+    // no longer be readable.
+    client.set_emergency_pause_signers(&admin, &soroban_sdk::vec![&env, signer2.clone()]);
+    assert_eq!(
+        client.get_emergency_pause_signers(),
+        soroban_sdk::vec![&env, signer2]
+    );
+}
+
+#[test]
+fn test_set_emergency_pause_signers_non_admin_rejected() {
+    let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    let impostor = Address::generate(&env);
+    let signer = Address::generate(&env);
+
+    let res = client.try_set_emergency_pause_signers(&impostor, &soroban_sdk::vec![&env, signer]);
+    assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+    // The signer set must remain untouched.
+    assert!(client.get_emergency_pause_signers().is_empty());
+}
+
+#[test]
+fn test_creation_disabled_set_and_read() {
+    let (_env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    assert!(!client.is_creation_disabled());
+
+    client.set_creation_disabled(&true);
+    assert!(client.is_creation_disabled());
+    client.set_creation_disabled(&false);
+    assert!(!client.is_creation_disabled());
+}
+
+#[test]
+fn test_creation_disabled_rejects_non_admin_auth() {
+    let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    let impostor = Address::generate(&env);
+
+    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &impostor,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "set_creation_disabled",
+            args: (true,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    let res = client.try_set_creation_disabled(&true);
+    assert!(res.is_err());
+    assert!(!client.is_creation_disabled());
+}
+
+#[test]
+fn test_remove_category_duration_cap_set_read_remove() {
+    let (env, admin, creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_category_duration_cap(&env, Category::Learner),
+            None
+        );
+    });
+
+    client.set_category_duration_cap(&admin, &Category::Learner, &60);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_category_duration_cap(&env, Category::Learner),
+            Some(60)
+        );
+    });
+
+    client.remove_category_duration_cap(&admin, &Category::Learner);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_category_duration_cap(&env, Category::Learner),
+            None
+        );
+    });
+
+    // With the override gone, the global 365-day maximum applies again.
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Uncapped"),
+        String::from_str(&env, "Global maximum restored"),
+        1000,
+        365,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(id, 1);
+}
+
+#[test]
+fn test_remove_category_duration_cap_non_admin_rejected() {
+    let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    let impostor = Address::generate(&env);
+
+    let res = client.try_remove_category_duration_cap(&impostor, &Category::Learner);
+    assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+}
+
+#[test]
+fn test_get_total_contributors_count() {
+    let (env, _admin, creator, c1, c2, _token, token_admin, client) = setup_env();
+    token_admin.mint(&c1, &1000);
+    token_admin.mint(&c2, &1000);
+
+    // Unknown campaign reports zero rather than trapping.
+    assert_eq!(client.get_total_contributors_count(&1), 0);
+
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Contributors"),
+        String::from_str(&env, "Count distinct contributors"),
+        1000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(client.get_total_contributors_count(&id), 0);
+
+    client.verify_campaign(&id);
+    client.contribute(&id, &c1, &100);
+    assert_eq!(client.get_total_contributors_count(&id), 1);
+    client.contribute(&id, &c2, &100);
+    assert_eq!(client.get_total_contributors_count(&id), 2);
+    // Repeat contributions by the same address do not inflate the count.
+    client.contribute(&id, &c1, &100);
+    assert_eq!(client.get_total_contributors_count(&id), 2);
+}
+
+#[test]
+fn test_get_campaign_optional_present_and_missing() {
+    let (env, _admin, creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+
+    assert_eq!(client.get_campaign_optional(&42), None);
+
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Optional"),
+        String::from_str(&env, "Some when it exists"),
+        1000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    let campaign = client
+        .get_campaign_optional(&id)
+        .expect("campaign must exist");
+    assert_eq!(campaign.id, id);
+    assert_eq!(campaign.title, String::from_str(&env, "Optional"));
+    assert_eq!(campaign.creator, creator);
 }

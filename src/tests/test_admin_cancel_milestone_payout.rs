@@ -64,9 +64,11 @@ fn test_admin_cancel_rejected_after_partial_milestone_payout() {
     let campaign = client.get_campaign(&campaign_id);
     assert!(!campaign.is_cancelled());
 
-    // No refund path opens up either.
+    // No refund path opens up either. The error enum is capped at 50 cases, so
+    // this reuses `CancellationNotAllowed` — the same error the cancel paths
+    // return for a partial milestone payout.
     let refund = client.try_claim_refund(&campaign_id, &contributor);
-    assert_eq!(refund, Err(Ok(Error::RefundNotAvailable)));
+    assert_eq!(refund, Err(Ok(Error::CancellationNotAllowed)));
     assert_eq!(token.balance(&contributor), 0);
 }
 

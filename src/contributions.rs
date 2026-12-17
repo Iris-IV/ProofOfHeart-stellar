@@ -13,6 +13,7 @@ use crate::storage::{
     set_campaign, set_campaign_block_contribution_count, set_campaign_fee_recipient,
     set_contribution, set_last_contribution_time, set_lifetime_contribution, set_personal_cap,
     set_top_contributor, set_total_raised_by_token, set_total_raised_global,
+    sub_donor_total_contributed,
 };
 use crate::types::Campaign;
 
@@ -504,18 +505,23 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
 
     let mut campaign = get_campaign_or_error(env, campaign_id)?;
 
+    // #1478: defence in depth — never refund a campaign whose escrow has
+    // already been partially paid out through milestone claims. Those funds
+    // left the contract, so a full refund would be paid from other
+    // campaigns' balances. Check this before the generic refund-eligibility
+    // guard so callers get the specific reason.
+    if crate::milestones::has_claimed_milestone(env, campaign_id) {
+        // Reuse `CancellationNotAllowed` (the same error the cancel paths
+        // return for a partial payout): the error enum is at Soroban's 50-case
+        // XDR cap, so a dedicated variant cannot be added without retiring one.
+        return Err(Error::CancellationNotAllowed);
+    }
+
     let failed_due_to_goal = env.ledger().timestamp() > campaign.deadline
         && campaign.amount_raised < campaign.funding_goal;
 
     if !(campaign.is_cancelled() || failed_due_to_goal) {
         return Err(Error::ValidationFailed);
-    }
-    // #1478: defence in depth — never refund a campaign whose escrow has
-    // already been partially paid out through milestone claims. Those funds
-    // left the contract, so a full refund would be paid from other
-    // campaigns' balances.
-    if crate::milestones::has_claimed_milestone(env, campaign_id) {
-        return Err(Error::RefundNotAvailable);
     }
 
     let amount = get_contribution(env, campaign_id, &contributor);
@@ -527,6 +533,12 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     remove_contribution(env, campaign_id, &contributor);
     remove_revenue_claimed(env, campaign_id, &contributor);
     remove_personal_cap(env, campaign_id, &contributor);
+    // #1054: reverse the donor-history accounting performed on contribution so
+    // the dynamic voting weight returns to its pre-contribution value after a
+    // full refund. `get_lifetime_contribution` is deliberately left untouched
+    // (it is an all-time record used by contribution caps); the weight reader
+    // uses the refund-adjusted donor total instead.
+    sub_donor_total_contributed(env, &contributor, amount);
 
     decrement_contributor_count(env, campaign_id)?;
 

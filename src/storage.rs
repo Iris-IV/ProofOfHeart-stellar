@@ -660,6 +660,18 @@ pub fn add_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
     );
 }
 
+/// Subtracts `amount` from a donor's cumulative total on refund (saturating at
+/// zero). Without this, a contributor who contributes, refunds and repeats
+/// would keep an inflated dynamic voting weight forever (#1054).
+pub fn sub_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
+    let total = get_donor_total_contributed(env, donor);
+    persistent_set!(
+        env,
+        ContributionKey::DonorTotalContributed(donor.clone()),
+        &total.saturating_sub(amount)
+    );
+}
+
 // ── Cancellation penalty (#1052) ────────────────────────────────────────────
 
 /// Returns the voluntary-cancellation penalty in basis points (default 0).

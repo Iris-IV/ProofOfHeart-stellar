@@ -204,6 +204,10 @@ pub(crate) fn admin_cancel_campaign(
         );
     }
 
+    // Capture the pre-cancel amount before zeroing it below. The event at the
+    // end of this function must report what was actually raised/cancelled, not
+    // the post-cancel zero that indexers would otherwise see.
+    let effective_amount_raised = campaign.effective_amount_raised;
     campaign.effective_amount_raised = 0;
     campaign.set_cancelled(true);
     campaign.set_active(false);
@@ -232,7 +236,7 @@ pub(crate) fn admin_cancel_campaign(
         (
             campaign.creator.clone(),
             reason,
-            campaign.effective_amount_raised,
+            effective_amount_raised,
             revenue_pool,
         ),
     );

@@ -402,24 +402,41 @@ fn test_set_personal_cap_equal_lifetime_blocks_further_contributions() {
 
 // ── #354 vote weight checked addition ──
 #[test]
-fn test_vote_weight_does_not_overflow_with_1_address_1_vote() {
+fn test_vote_weight_checked_addition_stays_in_range() {
     let (env, _admin, creator, contributor, _, _token, token_admin, client) = setup_env();
     let campaign_id = client.create_campaign(&make_campaign_params_simple(&env, &creator, 0));
 
-    token_admin.mint(&contributor, &1000);
+    token_admin.mint(&contributor, &1_500);
 
+    // Leave enough headroom for the voter's dynamic weight (1500) so the
+    // checked addition succeeds (#354).
+    const BASE: i128 = i128::MAX - 2_000;
     env.as_contract(&client.address, || {
         env.storage()
             .persistent()
-            .set(&VotingKey::ApproveWeight(campaign_id), &(i128::MAX - 500));
+            .set(&VotingKey::ApproveWeight(campaign_id), &BASE);
     });
 
-    token_admin.mint(&contributor, &501);
-
-    // With 1-address-1-vote, the weight only increments by 1, so no overflow occurs
-    // even when ApproveWeight is near i128::MAX (#469).
     client.vote_on_campaign(&campaign_id, &contributor, &true);
     assert_eq!(client.get_approve_votes(&campaign_id), 1);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_approve_weight(&env, campaign_id),
+            BASE + 1_500
+        );
+    });
+
+    // A second voter cannot overflow the tally: a near-max weight fails
+    // closed with a typed error instead of wrapping (#354, #1054).
+    let second = Address::generate(&env);
+    token_admin.mint(&second, &10_000);
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&VotingKey::ApproveWeight(campaign_id), &(i128::MAX - 10));
+    });
+    let res = client.try_vote_on_campaign(&campaign_id, &second, &true);
+    assert_eq!(res.unwrap_err().unwrap(), Error::Overflow);
 }
 
 // ── #360 resume_campaign admin-path coverage ──────────────────────────────────

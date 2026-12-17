@@ -1,9 +1,9 @@
 pub(crate) mod helpers;
 
-// mod test_admin;
+mod test_admin;
 //TMP mod test_auto_settlement;
 // mod test_bookmarks;
-// mod test_admin_cancel;
+mod test_admin_cancel;
 mod test_admin_cancel_milestone_payout;
 //TMP mod test_admin_security;
 mod test_benchmark;

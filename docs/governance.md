@@ -43,15 +43,19 @@ distinct.
 
 ## Who can vote, and how much their vote counts
 
-Voting is **1-address-1-vote**, not balance-weighted (issue #469). Every
-eligible voter contributes exactly **1** to either the approve or reject
-tally, regardless of how many platform tokens they hold beyond the minimum.
+Each address may vote **at most once** (issue #469), but a vote is
+**weighted** by the voter's dynamic weight (issue #1054):
 
-This is a deliberate anti-flash-loan design: if voting weight scaled with
-token balance, an attacker could borrow a large balance for one transaction,
-vote with inflated weight, and return the tokens before the campaign's
-deadline — buying outsized influence with capital they never actually held.
-Fixed unit weight per address removes the incentive.
+```text
+weight = platform_token_balance + max(current_campaign_contribution,
+                                       net_donor_total_across_all_campaigns)
+```
+
+`net_donor_total` is refund-adjusted, so a contributor who fully refunds does
+not keep an inflated weight. Taking `max` with the current campaign
+contribution keeps pre-#1054 history visible. The balance used is the one
+snapshotted at vote time (#967), so later transfers — including flash-loan
+repayment — cannot rewrite the weight that was counted.
 
 **Eligibility**, checked in `cast_vote`:
 
@@ -67,11 +71,10 @@ Fixed unit weight per address removes the incentive.
 - The voter must not have already voted on this campaign
   (`AlreadyVoted`) — re-voting is rejected, not overwritten.
 
-`ApproveWeight`/`RejectWeight` storage entries mirror the approve/reject vote
-*counts* — they exist for backwards compatibility with the original storage
-layout and any indexer reading them, but `verify_with_votes` only ever
-consults the counts, never the weight fields, so they carry no security
-implication of their own.
+`ApproveWeight`/`RejectWeight` accumulate the dynamic weights of the votes
+cast. `ApproveVotes`/`RejectVotes` still advance by one per address, so
+`min_votes_quorum` measures distinct participants; the weight tallies decide
+the approval share. Both are snapshotted at cast time.
 
 ## Casting a vote
 
@@ -99,26 +102,28 @@ Requires the voter's signature (`require_auth`). Fails with:
 | `AlreadyVoted` | This address already voted on this campaign. |
 
 A successful vote emits `campaign_vote_cast` with `(approve: bool, weight:
-1i128)` — the weight is always `1`, per the unit-weight model above.
+i128)` — the weight is the value actually added to the approve/reject weight
+tally, not a hard-coded constant.
 
 ## The approval formula
 
 Anyone can call `verify_campaign_with_votes(campaign_id)` once voting closes
-in the campaign's favor. It re-derives the result from the stored counts
+in the campaign's favor. It re-derives the result from the stored tallies
 rather than trusting a cached outcome:
 
 ```text
-total_votes  = approve_votes + reject_votes
-approval_bps = (approve_votes * 10_000) / total_votes      // BPS_DENOMINATOR = 10_000
+total_votes   = approve_votes + reject_votes
+total_weight  = approve_weight + reject_weight
+approval_bps  = (approve_weight * 10_000) / total_weight   // BPS_DENOMINATOR = 10_000
 ```
 
 Two independent conditions must both hold, checked in this order:
 
-1. **Quorum**: `total_votes >= min_votes_quorum`
+1. **Quorum** (distinct participants): `total_votes >= min_votes_quorum`
    (default **3**, admin-configurable up to `MAX_VOTES_QUORUM = 1000`).
    Below quorum → `VotingQuorumNotMet`, regardless of how lopsided the votes
    cast so far are.
-2. **Threshold**: `approval_bps >= effective_approval_threshold_bps(category)`
+2. **Threshold** (stake-weighted): `approval_bps >= effective_approval_threshold_bps(category)`
    (default **6000** = 60%, admin floor of `MIN_APPROVAL_THRESHOLD_BPS = 1000`
    = 10% — the floor exists specifically to prevent an admin from
    misconfiguring threshold to near-zero and bypassing real community
@@ -286,9 +291,9 @@ stellar contract invoke \
 - Requires the **delegator's** signature (`require_auth(delegator)`), not the delegate's — the delegate is merely a convenient caller.
 - Validates that the delegator has delegated to the caller.
 - Validates that the delegator's balance meets the minimum voting requirement.
-- Casts a vote on behalf of the delegator; the vote weight is always `1` (unit weight, per issue #469).
+- Casts a vote on behalf of the delegator using the delegator's dynamic weight (#1054).
 - Sets the delegator's `has_voted` flag for the campaign.
-- Emits `campaign_vote_cast` with `(approve: bool, weight: 1i128)`.
+- Emits `campaign_delegated_vote_cast` with `(delegator, approve, weight)`.
 
 ### Delegation & Direct Voting Interaction
 
