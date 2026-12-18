@@ -1,4 +1,4 @@
-use soroban_sdk::{Address, Env, String};
+use soroban_sdk::{Address, Env, String, Symbol};
 
 use crate::bookmarks::prune_bookmarks_for_campaign;
 use crate::errors::Error;
@@ -8,11 +8,13 @@ use crate::lifecycle::{
 };
 use crate::milestones::has_claimed_milestone;
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_cancellation_penalty_bps,
-    get_revenue_pool, get_total_raised_global, increment_cancelled_campaign_count,
-    remove_top_contributor, remove_voting_state, set_campaign, set_revenue_pool,
+    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
+    get_cancellation_penalty_bps, get_penalty_debt, get_revenue_pool, get_total_raised_global,
+    increment_cancelled_campaign_count, remove_creator_title_index, remove_top_contributor,
+    remove_voting_state, set_campaign, set_penalty_debt, set_revenue_pool,
     set_total_raised_global,
 };
+use crate::types::Campaign;
 
 /// Upper bound for the voluntary-cancellation penalty (500 bps = 5%, #1052).
 pub const MAX_CANCELLATION_PENALTY_BPS: u32 = 500;
@@ -37,6 +39,33 @@ pub fn calculate_cancellation_penalty(amount_raised: i128, penalty_bps: u32) -> 
         .and_then(|n| n.checked_div(crate::BPS_DENOMINATOR as i128))
         .unwrap_or(0)
         .max(0)
+}
+
+/// Pays down the cancellation penalty a creator owes in `token`, from the creator's
+/// own balance and up to it (#1495). Cancellation never depends on this succeeding,
+/// so a creator with no balance can still cancel. Returns the amount paid.
+pub(crate) fn settle_penalty_debt(
+    env: &Env,
+    creator: Address,
+    token: Address,
+) -> Result<i128, Error> {
+    creator.require_auth();
+    require_not_paused(env)?;
+
+    let owed = get_penalty_debt(env, &creator, &token);
+    if owed <= 0 {
+        return Ok(0);
+    }
+    let client = soroban_sdk::token::Client::new(env, &token);
+    let pay = owed.min(client.balance(&creator).max(0));
+    if pay <= 0 {
+        return Ok(0);
+    }
+    client.transfer(&creator, &crate::storage::get_admin(env), &pay);
+    set_penalty_debt(env, &creator, &token, owed - pay);
+    env.events()
+        .publish(("cancellation_penalty_settled", creator), pay);
+    Ok(pay)
 }
 
 pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> {
@@ -96,12 +125,41 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
         );
     }
 
+    fn clear_pending_actions(env: &Env, campaign_id: u32, campaign: &mut Campaign) {
+        if let Some(pending) = campaign.pending_creator.take() {
+            campaign.pending_creator_expiry = 0;
+            env.events().publish(
+                (
+                    Symbol::new(env, "campaign_transfer_cancelled"),
+                    campaign_id,
+                    campaign.creator.clone(),
+                ),
+                pending,
+            );
+        }
+
+        if let Some(pending) = get_emergency_withdrawal(env, campaign_id) {
+            remove_emergency_withdrawal(env, campaign_id);
+            env.events().publish(
+                (
+                    Symbol::new(env, "emergency_withdrawal_cancelled"),
+                    campaign_id,
+                    get_admin(env),
+                ),
+                pending.recipient,
+            );
+        }
+    }
+
+    clear_pending_actions(env, campaign_id, &mut campaign);
+
     // #819: Zero effective_amount_raised so indexers and dashboards report 0
     // live contributions on a dead campaign immediately, even before refunds.
     campaign.effective_amount_raised = 0;
     campaign.set_cancelled(true);
     campaign.set_active(false);
     set_campaign(env, campaign_id, &campaign);
+    remove_creator_title_index(env, &campaign.creator, &crate::storage::hash_text(env, &campaign.title));
     remove_voting_state(env, campaign_id);
     // #863: a cancelled campaign is terminal and every contribution to it is
     // refundable, so there is no winner to report. Clear the marker here —
@@ -116,6 +174,9 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     // Interaction last. A re-entrant call now fails `require_active_campaign`,
     // and even if it did not, the pool reads as zero.
     if revenue_pool > 0 {
+        // #1482: the refunded pool leaves the contract, so it no longer backs a
+        // campaign liability in this token.
+        sub_token_liability(env, &get_campaign_token(env, campaign_id), revenue_pool);
         let client = campaign_token_client(env, campaign_id);
         client.transfer(
             &env.current_contract_address(),
@@ -130,13 +191,20 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     // reimburse platform costs. Defaults to 0 (disabled) so existing
     // cancel/refund flows are unaffected unless the admin configures it.
     // State above is already committed (CEI); contributor refunds are untouched.
+    // #1495: the penalty is recorded as a debt, not transferred now. A creator
+    // with no balance must still be able to cancel, and contributor refunds must
+    // not depend on the creator's wallet. The creator pays it with
+    // `settle_penalty_debt`, from their own balance, as far as it allows.
     let penalty =
         calculate_cancellation_penalty(campaign.amount_raised, get_cancellation_penalty_bps(env));
     if penalty > 0 {
-        let client = campaign_token_client(env, campaign_id);
-        client.transfer(&campaign.creator, &crate::storage::get_admin(env), &penalty);
+        let token = get_campaign_token(env, campaign_id);
+        let owed = get_penalty_debt(env, &campaign.creator, &token)
+            .checked_add(penalty)
+            .ok_or(Error::Overflow)?;
+        set_penalty_debt(env, &campaign.creator, &token, owed);
         env.events()
-            .publish(("cancellation_penalty_collected", campaign_id), penalty);
+            .publish(("cancellation_penalty_owed", campaign_id), penalty);
     }
 
     env.events().publish(
@@ -148,15 +216,15 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
 }
 
 /// Admin-initiated cancellation for fraud response (#508). Unlike
-// `cancel_campaign`, this is not restricted to the creator and does not
-// apply the goal-met anti-rug-pull guard — an admin must be able to stop a
-// verified fraudulent campaign even after it has hit its funding goal,
-// without pausing the entire platform. It also deliberately does not
-// auto-refund any revenue pool balance to the (presumed fraudulent)
-// creator, unlike creator self-cancel; that balance is left in the
-// contract with no other exit path — a known follow-up, not solved here.
-// Contributors reclaim their own funds via the existing `claim_refund`,
-// which already treats any `is_cancelled` campaign as refund-eligible.
+/// `cancel_campaign`, this is not restricted to the creator and does not
+/// apply the goal-met anti-rug-pull guard — an admin must be able to stop a
+/// verified fraudulent campaign even after it has hit its funding goal,
+/// without pausing the entire platform. It also deliberately does not
+/// auto-refund any revenue pool balance to the (presumed fraudulent)
+/// creator, unlike creator self-cancel; that balance is left in the
+/// contract with no other exit path — a known follow-up, not solved here.
+/// Contributors reclaim their own funds via the existing `claim_refund`,
+/// which already treats any `is_cancelled` campaign as refund-eligible.
 pub(crate) fn admin_cancel_campaign(
     env: &Env,
     admin: Address,
@@ -204,14 +272,11 @@ pub(crate) fn admin_cancel_campaign(
         );
     }
 
-    // Capture the pre-cancel amount before zeroing it below. The event at the
-    // end of this function must report what was actually raised/cancelled, not
-    // the post-cancel zero that indexers would otherwise see.
-    let effective_amount_raised = campaign.effective_amount_raised;
     campaign.effective_amount_raised = 0;
     campaign.set_cancelled(true);
     campaign.set_active(false);
     set_campaign(env, campaign_id, &campaign);
+    remove_creator_title_index(env, &campaign.creator, &crate::storage::hash_text(env, &campaign.title));
     remove_voting_state(env, campaign_id);
     // #863: same terminal-state cleanup as creator cancel — an admin-cancelled
     // campaign has no winner either.
@@ -221,6 +286,9 @@ pub(crate) fn admin_cancel_campaign(
     increment_cancelled_campaign_count(env);
 
     if revenue_pool > 0 {
+        // #1482: the refunded pool leaves the contract, so it no longer backs a
+        // campaign liability in this token.
+        sub_token_liability(env, &get_campaign_token(env, campaign_id), revenue_pool);
         let client = campaign_token_client(env, campaign_id);
         client.transfer(
             &env.current_contract_address(),
@@ -236,7 +304,7 @@ pub(crate) fn admin_cancel_campaign(
         (
             campaign.creator.clone(),
             reason,
-            effective_amount_raised,
+            campaign.effective_amount_raised,
             revenue_pool,
         ),
     );

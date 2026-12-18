@@ -237,6 +237,11 @@ pub enum CampaignKey {
     CampaignPayoutMarker(u32),
     /// Cryptographic proof-of-impact submitted by a verifier, keyed by campaign ID.
     ProofOfImpact(u32),
+    /// Unpaid voluntary-cancellation penalty owed by a creator in one token (#1495).
+    /// Kept last so existing on-chain enum discriminants remain unchanged.
+    CancellationPenaltyDebt(Address, Address),
+    /// Bounded proof-of-impact history, keyed by campaign ID.
+    ProofOfImpactHistory(u32),
 }
 
 /// An admin's record of removing an off-chain comment (#797).
@@ -275,6 +280,13 @@ pub enum ContributionKey {
     /// Tracks per-token totals separately so multi-token platforms do not sum
     /// XLM and USDC into a single meaningless figure.
     TotalRaisedByToken(Address),
+    /// Tokens the contract currently holds on behalf of campaigns denominated
+    /// in this token — the sum of live escrow, held reserves and revenue pools
+    /// owed to campaign participants, keyed by token address (#1482).
+    /// `rescue_stranded_tokens` may only move the balance above this figure, so
+    /// delisting a currency can never expose live campaign balances.
+    /// Appended last so existing on-chain discriminants remain unchanged.
+    TokenLiability(Address),
 }
 
 /// Keys for campaign voting state and voting configuration.
@@ -389,12 +401,34 @@ pub fn set_campaign_payout_marker(env: &Env, campaign_id: u32, marker: u32) {
 }
 
 pub fn get_proof_of_impact(env: &Env, campaign_id: u32) -> Option<crate::types::ProofOfImpact> {
-    let key = CampaignKey::ProofOfImpact(campaign_id);
-    env.storage().persistent().get(&key)
+    get_proof_of_impact_history(env, campaign_id).last()
 }
 
 pub fn set_proof_of_impact(env: &Env, campaign_id: u32, proof: &crate::types::ProofOfImpact) {
-    persistent_set!(env, CampaignKey::ProofOfImpact(campaign_id), proof);
+    const MAX_PROOFS: u32 = 32;
+    let mut history = get_proof_of_impact_history(env, campaign_id);
+    history.push_back(proof.clone());
+    if history.len() > MAX_PROOFS {
+        history.remove(0);
+    }
+    persistent_set!(env, CampaignKey::ProofOfImpactHistory(campaign_id), &history);
+}
+
+pub fn get_proof_of_impact_history(
+    env: &Env,
+    campaign_id: u32,
+) -> Vec<crate::types::ProofOfImpact> {
+    let history_key = CampaignKey::ProofOfImpactHistory(campaign_id);
+    if let Some(history) = env.storage().persistent().get(&history_key) {
+        return history;
+    }
+
+    let legacy_key = CampaignKey::ProofOfImpact(campaign_id);
+    let mut history = Vec::new(env);
+    if let Some(proof) = env.storage().persistent().get(&legacy_key) {
+        history.push_back(proof);
+    }
+    history
 }
 
 // ── Campaign count ────────────────────────────────────────────────────────────
@@ -657,18 +691,6 @@ pub fn add_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
         env,
         ContributionKey::DonorTotalContributed(donor.clone()),
         &total.saturating_add(amount)
-    );
-}
-
-/// Subtracts `amount` from a donor's cumulative total on refund (saturating at
-/// zero). Without this, a contributor who contributes, refunds and repeats
-/// would keep an inflated dynamic voting weight forever (#1054).
-pub fn sub_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
-    let total = get_donor_total_contributed(env, donor);
-    persistent_set!(
-        env,
-        ContributionKey::DonorTotalContributed(donor.clone()),
-        &total.saturating_sub(amount)
     );
 }
 
@@ -1112,6 +1134,48 @@ pub fn set_total_raised_by_token(env: &Env, token: &Address, amount: i128) {
         ContributionKey::TotalRaisedByToken(token.clone()),
         &amount
     );
+}
+
+// ── Per-token liabilities (#1482) ─────────────────────────────────────────────
+
+/// Tokens the contract currently holds on behalf of campaigns denominated in
+/// `token` — the sum of live escrow, held reserves and revenue pools owed to
+/// campaign participants.
+///
+/// Kept as a running total rather than derived from campaign state: it rises
+/// when tokens enter the contract for a campaign (`contribute`,
+/// `batch_contribute`, `deposit_revenue`) and falls when they leave it
+/// (`claim_refund`, `withdraw_funds`, `withdraw_reserve`, `claim_milestone`,
+/// `claim_revenue`, `claim_creator_revenue`, cancellation revenue refunds and
+/// `execute_emergency_withdrawal`). `rescue_stranded_tokens` subtracts it from
+/// the contract's balance so it can never move tokens a campaign is owed.
+pub fn get_token_liability(env: &Env, token: &Address) -> i128 {
+    get_persistent_bumped(
+        env,
+        ContributionKey::TokenLiability(token.clone()).into_val(env),
+    )
+    .unwrap_or(0)
+}
+
+/// Records that `amount` more tokens are now owed to campaigns denominated in
+/// `token` (#1482). Non-positive amounts are ignored.
+pub fn add_token_liability(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_token_liability(env, token).saturating_add(amount);
+    persistent_set!(env, ContributionKey::TokenLiability(token.clone()), &next);
+}
+
+/// Records that `amount` fewer tokens are owed to campaigns denominated in
+/// `token` (#1482). Non-positive amounts are ignored; the total never drops
+/// below zero.
+pub fn sub_token_liability(env: &Env, token: &Address, amount: i128) {
+    if amount <= 0 {
+        return;
+    }
+    let next = get_token_liability(env, token).saturating_sub(amount).max(0);
+    persistent_set!(env, ContributionKey::TokenLiability(token.clone()), &next);
 }
 
 // ── Creator campaigns (bucketed) ──────────────────────────────────────────────
@@ -1786,6 +1850,27 @@ pub fn get_campaign_fee_recipient(env: &Env, campaign_id: u32) -> Option<Address
     env.storage()
         .persistent()
         .get(&CampaignKey::CampaignFeeRecipient(campaign_id))
+}
+
+/// Unpaid cancellation penalty a creator owes in one token (#1495). Zero when none.
+pub fn get_penalty_debt(env: &Env, creator: &Address, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&CampaignKey::CancellationPenaltyDebt(
+            creator.clone(),
+            token.clone(),
+        ))
+        .unwrap_or(0)
+}
+
+/// Records the unpaid cancellation penalty a creator owes in one token (#1495).
+pub fn set_penalty_debt(env: &Env, creator: &Address, token: &Address, owed: i128) {
+    let key = CampaignKey::CancellationPenaltyDebt(creator.clone(), token.clone());
+    if owed <= 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, &owed);
+    }
 }
 
 /// Pins the fee recipient for a campaign. Written once, on the first

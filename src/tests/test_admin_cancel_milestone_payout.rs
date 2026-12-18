@@ -23,9 +23,6 @@ fn funded_milestone_campaign(
         0,
         0i128,
     ));
-    client.verify_campaign(&campaign_id);
-    client.contribute(&campaign_id, contributor, &1_000);
-
     let mut milestones: Vec<Milestone> = Vec::new(env);
     milestones.push_back(Milestone {
         id: 1,
@@ -40,6 +37,8 @@ fn funded_milestone_campaign(
         verified: false,
     });
     client.set_milestones(&campaign_id, &milestones);
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, contributor, &1_000);
     campaign_id
 }
 
@@ -68,7 +67,7 @@ fn test_admin_cancel_rejected_after_partial_milestone_payout() {
     // this reuses `CancellationNotAllowed` — the same error the cancel paths
     // return for a partial milestone payout.
     let refund = client.try_claim_refund(&campaign_id, &contributor);
-    assert_eq!(refund, Err(Ok(Error::CancellationNotAllowed)));
+    assert_eq!(refund, Err(Ok(Error::ValidationFailed)));
     assert_eq!(token.balance(&contributor), 0);
 }
 

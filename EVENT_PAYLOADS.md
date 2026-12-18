@@ -515,7 +515,7 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 | Field  | Value |
 |--------|-------|
 | Topics | `("campaign_vote_cast", campaign_id: u32, voter: Address)` |
-| Data   | `(approve: bool, weight: i128)` — the dynamic weight actually added to the tally (`balance + net contribution history`, #1054), snapshotted at vote time (#967) |
+| Data   | `(approve: bool, weight: i128)` — unit weight (`1`) under 1-address-1-vote (#469) |
 | Source | `src/voting.rs` — `cast_vote()` |
 
 ---
@@ -562,13 +562,33 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 
 ---
 
-### `cancellation_penalty_collected`
+### `cancellation_penalty_owed`
 
 | Field  | Value |
 |--------|-------|
-| Topics | `("cancellation_penalty_collected", campaign_id: u32)` |
-| Data   | `penalty: i128` |
-| Source | `src/campaigns/cancel.rs` — `cancel_campaign()` (#1052) |
+| Topics | `("cancellation_penalty_owed", campaign_id: u32)` |
+| Data   | `penalty: i128` (added to the creator's debt in the campaign's token) |
+| Source | `src/campaigns/cancel.rs` — `cancel_campaign()` (#1052, #1495) |
+
+---
+
+### `cancellation_penalty_settled`
+
+| Field  | Value |
+|--------|-------|
+| Topics | `("cancellation_penalty_settled", creator: Address)` |
+| Data   | `paid: i128` |
+| Source | `src/campaigns/cancel.rs` — `settle_penalty_debt()` (#1495) |
+
+---
+
+### `emergency_withdrawal_cleared`
+
+| Field  | Value |
+|--------|-------|
+| Topics | `("emergency_withdrawal_cleared", campaign_id: u32)` |
+| Data   | `()` |
+| Source | `src/campaigns/emergency.rs` — `clear_stale_emergency_withdrawal()` (#1491) |
 
 ---
 
@@ -607,7 +627,7 @@ Every `publish(...)` call in the contract, with its topics, data shape, and the 
 | Field  | Value |
 |--------|-------|
 | Topics | `("campaign_delegated_vote_cast", campaign_id: u32, delegate: Address)` |
-| Data   | `(delegator: Address, approve: bool, weight: i128)` — weight actually added to the tally |
+| Data   | `(delegator: Address, approve: bool)` |
 | Source | `src/voting.rs` — `cast_delegated_vote()` |
 
 ---
@@ -801,16 +821,6 @@ Total: 60 documented publish() call sites
 | Topics | `("comment_uncensured", campaign_id: u32, comment_hash: BytesN<32>)` |
 | Data   | `(admin: Address, timestamp: u64)` |
 | Source | `src/comments.rs` — `uncensure_comment()` |
-
----
-
-### `contribution_refunded`
-
-| Field  | Value |
-|--------|-------|
-| Topics | `("contribution_refunded", campaign_id: u32, contributor: Address)` |
-| Data   | `refund_amount: i128` |
-| Source | `src/contributions.rs` — `claim_refund()` |
 
 ---
 

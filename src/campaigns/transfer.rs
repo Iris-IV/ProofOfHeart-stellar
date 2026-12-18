@@ -40,20 +40,9 @@ fn get_creator_campaign_position_or_legacy_scan(
 
 /// Initiates a two-step campaign ownership transfer.
 ///
-/// Both the current creator (`get_creator_campaign` enforces their auth) and
-/// the nominee must authorize the transaction. Requiring the nominee's auth
-/// at initiation time (#840) serves two purposes:
-///
-/// 1. **Address validity gate** — only addresses that can sign transactions
-///    (accounts or contracts) are accepted, preventing campaigns from being
-///    transferred to unusable addresses that could lock the campaign forever.
-///
-/// 2. **Explicit consent** — the nominee agrees to take ownership before
-///    the transfer is recorded, avoiding a state where a transfer is
-///    "pending" but the nominee never consented.
-///
-/// Both Stellar accounts and deployed Soroban contracts are valid nominees;
-/// both can authorize via `require_auth`.
+/// The current creator authorizes the nomination. The nominee authorizes only
+/// when accepting it, so the two-step flow does not require the recipient to
+/// sign the same transfer twice.
 ///
 /// # Errors
 /// * `CampaignNotActive` — Campaign is cancelled or funds withdrawn.
@@ -70,11 +59,6 @@ pub(crate) fn initiate_campaign_transfer(
     // only waste it. This mirrors the ordering guarantee in
     // `accept_campaign_transfer` (#832).
     require_not_paused(env)?;
-
-    // Require the nominee's auth — this validates the address is a usable
-    // account or contract (#840) and that the nominee consents to the
-    // transfer before any state is written.
-    new_creator.require_auth();
 
     let mut campaign = get_creator_campaign(env, campaign_id)?;
     require_active_campaign(&campaign)?;

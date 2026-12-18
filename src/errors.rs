@@ -25,7 +25,7 @@
 //! **Codes are stable.** Discriminants are part of the public ABI (indexers,
 //! frontends and SDK bindings match on the number). They are assigned
 //! explicitly, never resequenced, and a removed variant's number is retired:
-//! **`#21` and `#35` are retired and must not be reused.** The enum is capped at 50
+//! **`#21`, `#32` and `#43` are retired and must not be reused.** The enum is capped at 50
 //! cases by Soroban's contract-spec XDR (see the note on [`Error`]).
 //!
 //! ## Taxonomy
@@ -42,8 +42,8 @@
 //! | 20 | `AlreadyInitialized` | `init` called twice | `admin` |
 //! | 24 | `ContractPaused` | Contract (or auto-pause) is active | `contributions`, `lifecycle` |
 //! | 31 | `InvalidTokenContract` | `init` token does not answer SEP-41 `decimals()` | `admin` |
-//! | 32 | `CreationDisabled` | Admin disabled campaign creation | `campaigns/create` |
 //! | 39 | `InvalidPlatformFee` | Fee above the allowed basis-point maximum | `admin` |
+//! | 53 | `VersionMismatch` | `migrate` `expected_old_version` does not match stored version | `admin` |
 //!
 //! ### Ownership & transfers
 //!
@@ -74,7 +74,6 @@
 //! | 3 | `CampaignNotActive` | Campaign cancelled or closed | `campaigns/*`, `lifecycle`, `milestones`, `revenue`, `voting` |
 //! | 29 | `CancellationNotAllowed` | Cancel after funds were withdrawn | `campaigns/cancel` |
 //! | 42 | `GoalMetCancellationNotAllowed` | Cancel after the goal was met but before withdrawal | `campaigns/cancel` |
-//! | 43 | `InvalidStateTransition` | Lifecycle transition not allowed from the current state | `lifecycle` |
 //!
 //! ### Contributions & caps
 //!
@@ -84,6 +83,7 @@
 //! | 9 | `ContributionMustBePositive` | Amount ≤ 0 | `contributions` |
 //! | 25 | `ContributionCapExceeded` | Would exceed the contributor's cap | `contributions` |
 //! | 46 | `PersonalCapNotFound` | Removing a personal cap that was never set | `contributions` |
+//! | 52 | `ContributionRejectedByAnomalyGuard` | Oversized or burst contribution refused by the anomaly guard (contract is not paused) | `contributions` |
 //!
 //! ### Withdrawals, refunds & revenue
 //!
@@ -251,8 +251,9 @@ pub enum Error {
 
     /// The provided address is not a valid SEP-41 token contract.
     InvalidTokenContract = 31,
-    /// Campaign creation is disabled by the admin.
-    CreationDisabled = 32,
+    // `#32` (CreationDisabled) is retired — `campaigns::create` now returns
+    // `ValidationFailed`. The slot was freed to keep the enum within Soroban's
+    // 50-case XDR cap when `VersionMismatch` (#1625) was added. Do not reuse.
     /// The funding goal is below the configured minimum.
     FundingGoalTooLow = 33,
     /// Admin or community verification was attempted on an already verified campaign.
@@ -274,8 +275,10 @@ pub enum Error {
     InvalidVestingDelay = 41,
     /// Cancellation is not allowed after the funding goal has been reached and funds have not yet been withdrawn.
     GoalMetCancellationNotAllowed = 42,
-    /// The requested campaign lifecycle state transition is not valid from the current state.
-    InvalidStateTransition = 43,
+    // `#43` (InvalidStateTransition) is retired — `lifecycle::transition` now
+    // returns the generalised `ValidationFailed`. The slot was freed to keep the
+    // enum within Soroban's 50-case XDR cap when
+    // `ContributionRejectedByAnomalyGuard` (#1432) was added. Do not reuse.
     /// The campaign is already in the wallet's saved/bookmarked list.
     CampaignAlreadyBookmarked = 44,
     /// The campaign is not in the wallet's saved/bookmarked list.
@@ -292,6 +295,12 @@ pub enum Error {
     MilestoneAlreadyClaimed = 50,
     /// An invariant condition has been violated (state corruption or bug).
     InvariantBroken = 51,
+    /// The contribution was rejected by the anomaly guard (oversized single
+    /// contribution or burst of contributions in one ledger). The contract is
+    /// NOT paused; the transaction is simply refused (#1432).
+    ContributionRejectedByAnomalyGuard = 52,
+    /// The expected old contract version passed to `migrate` does not match storage (#1625).
+    VersionMismatch = 53,
 }
 
 /// Builds an exhaustive `match self { Error::V => stringify!(V), ... }` from
@@ -348,7 +357,6 @@ impl Error {
                 CancellationNotAllowed,
                 Overflow,
                 InvalidTokenContract,
-                CreationDisabled,
                 FundingGoalTooLow,
                 VerificationConflict,
                 TransferAlreadyPending,
@@ -359,7 +367,6 @@ impl Error {
                 FundingGoalReached,
                 InvalidVestingDelay,
                 GoalMetCancellationNotAllowed,
-                InvalidStateTransition,
                 CampaignAlreadyBookmarked,
                 CampaignNotBookmarked,
                 PersonalCapNotFound,
@@ -368,6 +375,8 @@ impl Error {
                 MilestoneNotVerified,
                 MilestoneAlreadyClaimed,
                 InvariantBroken,
+                ContributionRejectedByAnomalyGuard,
+                VersionMismatch,
             ]
         )
     }
@@ -459,7 +468,6 @@ mod tests {
             Error::InvalidTokenContract.to_string(),
             "InvalidTokenContract"
         );
-        assert_eq!(Error::CreationDisabled.to_string(), "CreationDisabled");
         assert_eq!(Error::FundingGoalTooLow.to_string(), "FundingGoalTooLow");
         assert_eq!(
             Error::VerificationConflict.to_string(),
@@ -490,10 +498,6 @@ mod tests {
             "PersonalCapNotFound"
         );
         assert_eq!(
-            Error::InvalidStateTransition.to_string(),
-            "InvalidStateTransition"
-        );
-        assert_eq!(
             Error::CampaignAlreadyBookmarked.to_string(),
             "CampaignAlreadyBookmarked"
         );
@@ -515,6 +519,11 @@ mod tests {
             "MilestoneAlreadyClaimed"
         );
         assert_eq!(Error::InvariantBroken.to_string(), "InvariantBroken");
+        assert_eq!(
+            Error::ContributionRejectedByAnomalyGuard.to_string(),
+            "ContributionRejectedByAnomalyGuard"
+        );
+        assert_eq!(Error::VersionMismatch.to_string(), "VersionMismatch");
     }
 
     #[test]
@@ -551,9 +560,10 @@ mod tests {
         );
         assert_eq!(Error::CampaignNotBookmarked.name(), "CampaignNotBookmarked");
         assert_eq!(
-            Error::InvalidStateTransition.name(),
-            "InvalidStateTransition"
+            Error::ContributionRejectedByAnomalyGuard.name(),
+            "ContributionRejectedByAnomalyGuard"
         );
+        assert_eq!(Error::VersionMismatch.name(), "VersionMismatch");
     }
 
     /// Locks the total variant count at 50 (maximum allowed by Soroban).
@@ -562,7 +572,7 @@ mod tests {
     /// this assertion just documents the current count.
     #[test]
     fn error_variant_count_stays_within_xdr_cap() {
-        // NotAuthorized..=TimelockNotElapsed, 50 discriminants used.
+        // 50 discriminants used: 1–20, 22–31, 33–42, 44–53 (#21, #32 and #43 retired).
         const CASES: u32 = 50;
         assert_eq!(CASES, 50, "Soroban error enums are capped at 50 cases");
     }

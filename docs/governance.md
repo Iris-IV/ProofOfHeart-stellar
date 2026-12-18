@@ -323,11 +323,12 @@ stellar contract invoke \
   purge_voting_state \
   --campaign_id 42 \
   --voters '["GVOTERADDR1...","GVOTERADDR2..."]' \
+  --start 0 \
+  --limit 50 \
   --finalize_aggregate true
 ```
 
-`voters` is capped at 50 addresses per call (page through larger voter sets
-across multiple calls). `finalize_aggregate: true` additionally removes the
-campaign's aggregate vote-count state and emits `voting_state_purged`; pass
-`false` on intermediate pages and `true` only on the last one for a campaign
-with more than 50 voters.
+Each call processes up to 50 voters starting at `start` (clamped by `limit`)
+and returns the next cursor (`Some(next_start)` or `null` when done).
+`finalize_aggregate: true` removes the campaign's aggregate vote-count state
+and emits `voting_state_purged` once the final page finishes.

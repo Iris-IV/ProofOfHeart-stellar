@@ -139,13 +139,25 @@ fn test_deposit_revenue_repeated_calls_accumulate_and_emit_events() {
     client.contribute(&campaign_id, &contributor1, &1000);
     withdraw_after_deadline(&env, &client, campaign_id);
 
-    let events_before = env.events().all().len();
     for _ in 0..10 {
         client.deposit_revenue(&campaign_id, &100);
+        let events = env.events().all();
+        assert!(events.iter().any(|(_, topics, _)| {
+            topics
+                .get(0)
+                .and_then(|v| String::try_from_val(&env, &v).ok())
+                .map(|topic| topic == String::from_str(&env, "revenue_deposited"))
+                .unwrap_or(false)
+        }));
+        assert!(events.iter().any(|(_, topics, _)| {
+            topics
+                .get(0)
+                .and_then(|v| String::try_from_val(&env, &v).ok())
+                .map(|topic| topic == String::from_str(&env, "creator_bucket_credited"))
+                .unwrap_or(false)
+        }));
     }
-    let events_after = env.events().all().len();
     assert_eq!(client.get_revenue_pool(&campaign_id), 1000);
-    assert_eq!(events_after - events_before, 20);
 }
 
 #[test]

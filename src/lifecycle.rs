@@ -46,7 +46,7 @@ impl CampaignState {
 }
 
 /// Validates a campaign lifecycle transition, returning
-/// `Error::InvalidStateTransition` if `to` is not reachable from `from`.
+/// `Error::ValidationFailed` if `to` is not reachable from `from`.
 ///
 /// Valid transitions: `Active -> Verified` (admin or community verification),
 /// `Active -> Cancelled` and `Verified -> Cancelled` (creator cancellation),
@@ -61,7 +61,7 @@ pub(crate) fn transition(from: CampaignState, to: CampaignState) -> Result<(), E
     if allowed {
         Ok(())
     } else {
-        Err(Error::InvalidStateTransition)
+        Err(Error::ValidationFailed)
     }
 }
 

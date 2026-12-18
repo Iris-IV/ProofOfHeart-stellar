@@ -5,15 +5,14 @@ use crate::lifecycle::{
     campaign_token_client, get_campaign_or_error, require_active_campaign, require_not_paused,
 };
 use crate::storage::{
-    bump_instance_ttl, decrement_contributor_count, get_admin,
+    add_token_liability, bump_instance_ttl, decrement_contributor_count, get_admin,
     get_campaign_block_contribution_count, get_contribution, get_lifetime_contribution,
     get_max_contribution_per_transaction, get_personal_cap, get_pinned_campaign_token, get_token,
     get_top_contributor, get_total_raised_by_token, get_total_raised_global, has_personal_cap,
     increment_contributor_count, remove_contribution, remove_personal_cap, remove_revenue_claimed,
     set_campaign, set_campaign_block_contribution_count, set_campaign_fee_recipient,
     set_contribution, set_last_contribution_time, set_lifetime_contribution, set_personal_cap,
-    set_top_contributor, set_total_raised_by_token, set_total_raised_global,
-    sub_donor_total_contributed,
+    set_top_contributor, set_total_raised_by_token, set_total_raised_global, sub_token_liability,
 };
 use crate::types::Campaign;
 
@@ -48,7 +47,8 @@ fn check_transaction_contribution_cap(env: &Env, amount: i128) -> Result<(), Err
 /// Rejects contributions that look like an attack: a single contribution above
 /// `AUTO_PAUSE_SINGLE_CONTRIBUTION_BPS_THRESHOLD` of the goal, or more than
 /// `AUTO_PAUSE_BURST_THRESHOLD` contributions to one campaign in a single
-/// ledger. The offending transaction is rejected with `Error::ContractPaused`.
+/// ledger. The offending transaction is rejected with
+/// `Error::ContributionRejectedByAnomalyGuard` — the contract is NOT paused.
 ///
 /// This does not pause the contract. A rejected transaction reverts its whole
 /// storage footprint in Soroban, so any `AutoPaused` flag written here would be
@@ -72,7 +72,7 @@ fn check_burst_guard(
     if amount_bps > threshold {
         // No event: this call returns Err, and Soroban rolls back events
         // emitted by a failed invocation along with its storage writes.
-        return Err(Error::ContractPaused);
+        return Err(Error::ContributionRejectedByAnomalyGuard);
     }
 
     // #535: skip the burst-count ledger read/write entirely for campaigns
@@ -112,7 +112,7 @@ fn check_burst_guard(
         // persisted `block_count` above (written on the Ok path of prior
         // contributions) is what keeps rejecting further contributions in this
         // ledger; it resets on the next ledger.
-        return Err(Error::ContractPaused);
+        return Err(Error::ContributionRejectedByAnomalyGuard);
     }
 
     Ok(())
@@ -191,17 +191,18 @@ fn update_contribution_accounting(
         &campaign_token,
         token_total.checked_add(amount).ok_or(Error::Overflow)?,
     );
+    // #1482: the accepted amount joins the contract's per-token holdings on
+    // behalf of this campaign; rescue must leave it alone even if the token is
+    // later delisted.
+    add_token_liability(env, &campaign_token, amount);
 
     Ok(())
 }
 
 /// Shared accounting helper for remaining campaign capacity (#1010).
-/// Returns `(accepted_amount, refund_amount)`.
+/// Returns the amount that fits within the remaining campaign capacity.
 /// Returns `FundingGoalReached` if the campaign is already fully funded.
-fn calculate_contribution_capacity(
-    campaign: &Campaign,
-    amount: i128,
-) -> Result<(i128, i128), Error> {
+fn calculate_contribution_capacity(campaign: &Campaign, amount: i128) -> Result<i128, Error> {
     let remaining_capacity = campaign
         .funding_goal
         .checked_sub(campaign.amount_raised)
@@ -212,12 +213,9 @@ fn calculate_contribution_capacity(
     }
 
     if amount > remaining_capacity {
-        let refund = amount
-            .checked_sub(remaining_capacity)
-            .ok_or(Error::Overflow)?;
-        Ok((remaining_capacity, refund))
+        Ok(remaining_capacity)
     } else {
-        Ok((amount, 0))
+        Ok(amount)
     }
 }
 
@@ -255,7 +253,7 @@ pub(crate) fn contribute(
     check_burst_guard(env, campaign_id, &campaign, amount)?;
 
     // Issue 2 & Issue 4: Compute accepted_amount first before running caps.
-    let (accepted_amount, refund_amount) = calculate_contribution_capacity(&campaign, amount)?;
+    let accepted_amount = calculate_contribution_capacity(&campaign, amount)?;
 
     // Caps run against accepted_amount (the portion that will actually
     // be recorded), not the full requested amount (#1440, Issue 4).
@@ -300,21 +298,11 @@ pub(crate) fn contribute(
     set_last_contribution_time(env, campaign_id, env.ledger().timestamp());
 
     let client = campaign_token_client(env, campaign_id);
-    // Transfer the full amount from contributor to contract first
-    client.transfer(&contributor, &env.current_contract_address(), &amount);
-
-    // If there's a refund, send it back immediately
-    if refund_amount > 0 {
-        client.transfer(
-            &env.current_contract_address(),
-            &contributor,
-            &refund_amount,
-        );
-        env.events().publish(
-            ("contribution_refunded", campaign_id, contributor.clone()),
-            refund_amount,
-        );
-    }
+    client.transfer(
+        &contributor,
+        &env.current_contract_address(),
+        &accepted_amount,
+    );
 
     env.events().publish(
         ("contribution_made", campaign_id, contributor),
@@ -447,7 +435,7 @@ fn apply_batch_contribution(
 
     // Issue 2 & Issue 4: Compute accepted_amount first before running caps.
     // Caps partial fill to remaining capacity or rejects with FundingGoalReached.
-    let (accepted_amount, _refund_amount) = calculate_contribution_capacity(&campaign, amount)?;
+    let accepted_amount = calculate_contribution_capacity(&campaign, amount)?;
 
     check_transaction_contribution_cap(env, accepted_amount)?;
     check_contribution_caps(&campaign, lifetime, accepted_amount)?;
@@ -499,29 +487,26 @@ fn apply_batch_contribution(
     Ok((token, accepted_amount))
 }
 
+/// Refunds stay available while the contract is paused (#1490). They only return
+/// a contributor's own funds, so an incident pause must not trap them.
 pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) -> Result<(), Error> {
     contributor.require_auth();
-    require_not_paused(env)?;
 
     let mut campaign = get_campaign_or_error(env, campaign_id)?;
-
-    // #1478: defence in depth — never refund a campaign whose escrow has
-    // already been partially paid out through milestone claims. Those funds
-    // left the contract, so a full refund would be paid from other
-    // campaigns' balances. Check this before the generic refund-eligibility
-    // guard so callers get the specific reason.
-    if crate::milestones::has_claimed_milestone(env, campaign_id) {
-        // Reuse `CancellationNotAllowed` (the same error the cancel paths
-        // return for a partial payout): the error enum is at Soroban's 50-case
-        // XDR cap, so a dedicated variant cannot be added without retiring one.
-        return Err(Error::CancellationNotAllowed);
-    }
 
     let failed_due_to_goal = env.ledger().timestamp() > campaign.deadline
         && campaign.amount_raised < campaign.funding_goal;
 
     if !(campaign.is_cancelled() || failed_due_to_goal) {
         return Err(Error::ValidationFailed);
+    }
+    // #1478: defence in depth — never refund a campaign whose escrow has
+    // already been partially paid out through milestone claims. Those funds
+    // left the contract, so a full refund would be paid from other
+    // campaigns' balances.
+    if crate::milestones::has_claimed_milestone(env, campaign_id) {
+        return Err(Error::ValidationFailed);
+        return Err(Error::NoFundsToWithdraw);
     }
 
     let amount = get_contribution(env, campaign_id, &contributor);
@@ -533,12 +518,6 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     remove_contribution(env, campaign_id, &contributor);
     remove_revenue_claimed(env, campaign_id, &contributor);
     remove_personal_cap(env, campaign_id, &contributor);
-    // #1054: reverse the donor-history accounting performed on contribution so
-    // the dynamic voting weight returns to its pre-contribution value after a
-    // full refund. `get_lifetime_contribution` is deliberately left untouched
-    // (it is an all-time record used by contribution caps); the weight reader
-    // uses the refund-adjusted donor total instead.
-    sub_donor_total_contributed(env, &contributor, amount);
 
     decrement_contributor_count(env, campaign_id)?;
 
@@ -574,6 +553,14 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     }
 
     let client = campaign_token_client(env, campaign_id);
+    // #1482: the refund leaves the contract, so it no longer backs a campaign.
+    // Done for cancelled campaigns too: their escrow stays until each
+    // contributor claims, and only this call moves it out.
+    sub_token_liability(
+        env,
+        &crate::storage::get_campaign_token(env, campaign_id),
+        amount,
+    );
     client.transfer(&env.current_contract_address(), &contributor, &amount);
 
     env.events()

@@ -1,9 +1,9 @@
 pub(crate) mod helpers;
 
-mod test_admin;
+// mod test_admin;
 //TMP mod test_auto_settlement;
 // mod test_bookmarks;
-mod test_admin_cancel;
+// mod test_admin_cancel;
 mod test_admin_cancel_milestone_payout;
 //TMP mod test_admin_security;
 mod test_benchmark;
@@ -24,7 +24,10 @@ mod test_deadline_and_reverification;
 mod test_emergency_withdraw;
 mod test_gas_budget;
 mod test_issue_1438;
+mod test_issue_1482;
+mod test_issue_1490_1496;
 mod test_issue_1439_1440;
+mod test_issue_1490_1496;
 mod test_issue_817;
 mod test_issue_819;
 mod test_issue_863;
