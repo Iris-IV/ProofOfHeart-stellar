@@ -88,11 +88,12 @@ use crate::lifecycle::{
     require_revenue_sharing,
 };
 use crate::storage::{
-    bump_instance_ttl, get_contribution, get_contributor_count, get_contributor_revenue_claimants,
-    get_contributor_revenue_distributed, get_creator_bucket_balance, get_creator_revenue_claimed,
-    get_revenue_claimed, get_revenue_pool, set_contributor_revenue_claimants,
-    set_contributor_revenue_distributed, set_creator_bucket_balance, set_creator_revenue_claimed,
-    set_revenue_claimed, set_revenue_pool,
+    add_token_liability, bump_instance_ttl, get_campaign_token, get_contribution,
+    get_contributor_count, get_contributor_revenue_claimants, get_contributor_revenue_distributed,
+    get_creator_bucket_balance, get_creator_revenue_claimed, get_revenue_claimed, get_revenue_pool,
+    set_contributor_revenue_claimants, set_contributor_revenue_distributed,
+    set_creator_bucket_balance, set_creator_revenue_claimed, set_revenue_claimed, set_revenue_pool,
+    sub_token_liability,
 };
 
 pub(crate) fn deposit_revenue(env: &Env, campaign_id: u32, amount: i128) -> Result<(), Error> {
@@ -128,6 +129,10 @@ pub(crate) fn deposit_revenue(env: &Env, campaign_id: u32, amount: i128) -> Resu
         campaign_id,
         current_pool.checked_add(amount).ok_or(Error::Overflow)?,
     );
+
+    // #1482: the deposited revenue is held on the campaign's behalf and must be
+    // protected from `rescue_stranded_tokens` in this token.
+    add_token_liability(env, &get_campaign_token(env, campaign_id), amount);
 
     // Isolate creator bucket balance (#Issue 4)
     let creator_share_bps =
@@ -281,6 +286,8 @@ pub(crate) fn claim_revenue(
 
     // Token transfer happens after all state updates (CEI pattern).
     let client = campaign_token_client(env, campaign_id);
+    // #1482: the claimed revenue leaves the contract.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), claimable);
     client.transfer(&env.current_contract_address(), &contributor, &claimable);
 
     env.events().publish(
@@ -325,6 +332,8 @@ pub(crate) fn claim_creator_revenue(env: &Env, campaign_id: u32) -> Result<(), E
 
     // Token transfer happens after all state updates (CEI pattern).
     let client = campaign_token_client(env, campaign_id);
+    // #1482: the claimed creator revenue leaves the contract.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), claimable);
     client.transfer(
         &env.current_contract_address(),
         &campaign.creator,

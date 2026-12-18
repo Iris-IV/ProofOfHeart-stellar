@@ -6,10 +6,11 @@ use crate::lifecycle::{
     require_not_paused,
 };
 use crate::storage::{
-    bump_instance_ttl, get_creator_campaign_bucket, get_creator_campaign_count,
-    get_creator_campaign_position, remove_creator_campaign_position, set_campaign,
-    set_campaign_creator_index, set_creator_campaign_bucket, set_creator_campaign_count,
-    set_creator_campaign_position, CREATOR_CAMPAIGNS_BUCKET_SIZE,
+    bump_instance_ttl, get_creator_bucket_balance, get_creator_campaign_bucket,
+    get_creator_campaign_count, get_creator_campaign_position, remove_creator_campaign_position,
+    set_campaign, set_campaign_creator_index, set_creator_bucket_balance,
+    set_creator_campaign_bucket, set_creator_campaign_count, set_creator_campaign_position,
+    CREATOR_CAMPAIGNS_BUCKET_SIZE,
 };
 use crate::types::MaybePendingCreator;
 
@@ -39,20 +40,9 @@ fn get_creator_campaign_position_or_legacy_scan(
 
 /// Initiates a two-step campaign ownership transfer.
 ///
-/// Both the current creator (`get_creator_campaign` enforces their auth) and
-/// the nominee must authorize the transaction. Requiring the nominee's auth
-/// at initiation time (#840) serves two purposes:
-///
-/// 1. **Address validity gate** — only addresses that can sign transactions
-///    (accounts or contracts) are accepted, preventing campaigns from being
-///    transferred to unusable addresses that could lock the campaign forever.
-///
-/// 2. **Explicit consent** — the nominee agrees to take ownership before
-///    the transfer is recorded, avoiding a state where a transfer is
-///    "pending" but the nominee never consented.
-///
-/// Both Stellar accounts and deployed Soroban contracts are valid nominees;
-/// both can authorize via `require_auth`.
+/// The current creator authorizes the nomination. The nominee authorizes only
+/// when accepting it, so the two-step flow does not require the recipient to
+/// sign the same transfer twice.
 ///
 /// # Errors
 /// * `CampaignNotActive` — Campaign is cancelled or funds withdrawn.
@@ -69,11 +59,6 @@ pub(crate) fn initiate_campaign_transfer(
     // only waste it. This mirrors the ordering guarantee in
     // `accept_campaign_transfer` (#832).
     require_not_paused(env)?;
-
-    // Require the nominee's auth — this validates the address is a usable
-    // account or contract (#840) and that the nominee consents to the
-    // transfer before any state is written.
-    new_creator.require_auth();
 
     let mut campaign = get_creator_campaign(env, campaign_id)?;
     require_active_campaign(&campaign)?;
@@ -213,6 +198,23 @@ pub(crate) fn accept_campaign_transfer(env: &Env, campaign_id: u32) -> Result<()
     let new_count = new_count.checked_add(1).ok_or(Error::Overflow)?;
     set_creator_campaign_count(env, &pending, new_count);
     set_campaign_creator_index(env, campaign_id, &pending);
+
+    // Move any unclaimed creator revenue bucket balance from the outgoing owner
+    // to the incoming owner so revenue deposited before a transfer remains
+    // claimable once by the active creator and cannot be claimed by the old one.
+    let old_bucket_balance = get_creator_bucket_balance(env, campaign_id, &old_creator);
+    if old_bucket_balance > 0 {
+        let new_bucket_balance = get_creator_bucket_balance(env, campaign_id, &pending);
+        set_creator_bucket_balance(
+            env,
+            campaign_id,
+            &pending,
+            new_bucket_balance
+                .checked_add(old_bucket_balance)
+                .ok_or(Error::Overflow)?,
+        );
+        set_creator_bucket_balance(env, campaign_id, &old_creator, 0);
+    }
 
     campaign.creator = pending.clone();
     campaign.pending_creator_expiry = 0;

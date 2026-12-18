@@ -1303,3 +1303,140 @@ fn test_revenue_claim_idempotent_between_deposits() {
         "balance must not change on a no-op claim"
     );
 }
+
+#[test]
+fn test_creator_revenue_deposit_before_transfer_claimable_once_by_new_creator() {
+    let (env, _admin, creator, contributor1, _, token, token_admin, client) = setup_env();
+    let new_creator = Address::generate(&env);
+
+    token_admin.mint(&contributor1, &1_000);
+    token_admin.mint(&creator, &1_000);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Transfer Revenue Bucket"),
+        String::from_str(&env, "Revenue deposited before transfer"),
+        1_000,
+        30,
+        Category::EducationalStartup,
+        true,
+        2_000, // 20% contributors, 80% creator
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &1_000);
+
+    // Nominate new owner while the campaign is still active, then simulate the
+    // pre-transfer revenue deposit window (matching test_cancel_revenue_orphan).
+    client.initiate_campaign_transfer(&campaign_id, &new_creator);
+
+    env.as_contract(&client.address, || {
+        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
+        campaign.set_funds_withdrawn(true);
+        storage::set_campaign(&env, campaign_id, &campaign);
+    });
+    client.deposit_revenue(&campaign_id, &1_000);
+    env.as_contract(&client.address, || {
+        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
+        campaign.set_funds_withdrawn(false);
+        storage::set_campaign(&env, campaign_id, &campaign);
+    });
+
+    assert_eq!(
+        client.get_creator_bucket_balance(&campaign_id, &creator),
+        800
+    );
+    assert_eq!(
+        client.get_creator_bucket_balance(&campaign_id, &new_creator),
+        0
+    );
+
+    // Complete transfer: the unclaimed bucket balance must move to new_creator.
+    client.accept_campaign_transfer(&campaign_id);
+
+    assert_eq!(client.get_creator_bucket_balance(&campaign_id, &creator), 0);
+    assert_eq!(
+        client.get_creator_bucket_balance(&campaign_id, &new_creator),
+        800
+    );
+
+    // Old creator can no longer claim after transferring ownership.
+    let old_creator_bal_before = token.balance(&creator);
+    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+        address: &creator,
+        invoke: &soroban_sdk::testutils::MockAuthInvoke {
+            contract: &client.address,
+            fn_name: "claim_creator_revenue",
+            args: (campaign_id,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    let old_claim = client.try_claim_creator_revenue(&campaign_id);
+    assert!(old_claim.is_err());
+    assert_eq!(token.balance(&creator), old_creator_bal_before);
+
+    // Restore mock_all_auths so new_creator can claim once.
+    env.mock_all_auths();
+    let new_creator_bal_before = token.balance(&new_creator);
+    client.claim_creator_revenue(&campaign_id);
+    assert_eq!(token.balance(&new_creator), new_creator_bal_before + 800);
+    assert_eq!(
+        client.get_creator_bucket_balance(&campaign_id, &new_creator),
+        0
+    );
+
+    // Second claim by the new creator must fail with NoFundsToWithdraw.
+    let second_claim = client.try_claim_creator_revenue(&campaign_id);
+    assert_eq!(second_claim.unwrap_err().unwrap(), Error::NoFundsToWithdraw);
+    assert_eq!(token.balance(&new_creator), new_creator_bal_before + 800);
+}
+
+#[test]
+fn test_creator_revenue_claimed_before_transfer_cannot_be_reclaimed_by_new_creator() {
+    let (env, _admin, creator, contributor1, _, token, token_admin, client) = setup_env();
+    let new_creator = Address::generate(&env);
+
+    token_admin.mint(&contributor1, &1_000);
+    token_admin.mint(&creator, &1_000);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Claimed Before Transfer"),
+        String::from_str(&env, "Already claimed share must not be paid twice"),
+        1_000,
+        30,
+        Category::EducationalStartup,
+        true,
+        2_000,
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &1_000);
+    client.initiate_campaign_transfer(&campaign_id, &new_creator);
+
+    env.as_contract(&client.address, || {
+        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
+        campaign.set_funds_withdrawn(true);
+        storage::set_campaign(&env, campaign_id, &campaign);
+    });
+    client.deposit_revenue(&campaign_id, &1_000);
+    let creator_bal_before = token.balance(&creator);
+    client.claim_creator_revenue(&campaign_id);
+    assert_eq!(token.balance(&creator), creator_bal_before + 800);
+    assert_eq!(client.get_creator_bucket_balance(&campaign_id, &creator), 0);
+
+    env.as_contract(&client.address, || {
+        let mut campaign = storage::get_campaign(&env, campaign_id).unwrap();
+        campaign.set_funds_withdrawn(false);
+        storage::set_campaign(&env, campaign_id, &campaign);
+    });
+    client.accept_campaign_transfer(&campaign_id);
+
+    assert_eq!(
+        client.get_creator_bucket_balance(&campaign_id, &new_creator),
+        0
+    );
+    let res = client.try_claim_creator_revenue(&campaign_id);
+    assert_eq!(res.unwrap_err().unwrap(), Error::NoFundsToWithdraw);
+    assert_eq!(token.balance(&new_creator), 0);
+}

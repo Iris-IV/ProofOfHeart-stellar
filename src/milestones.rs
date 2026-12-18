@@ -39,6 +39,7 @@
 //!   `payout_bps` in `1..=10_000`.
 //! * The `payout_bps` values must sum to exactly `BPS_DENOMINATOR` (10_000).
 //! * A plan can be set once; a second call fails with `ValidationFailed`.
+//! * A plan must be set before the campaign's first contribution.
 //! * Whatever `verified` value the caller passes is ignored: every milestone is
 //!   stored with `verified = false`.
 //! * Once a plan exists, `withdraw_funds` is refused for the campaign
@@ -49,8 +50,8 @@
 //! All arithmetic is checked; overflow reverts with `Overflow`.
 //!
 //! ```text
-//! fee_total       = ceil(amount_raised * fee_bps / 10_000)      // campaign fee_override, else platform fee
-//! total_after_fee = amount_raised - fee_total
+//! fee_total       = ceil(effective_amount_raised * fee_bps / 10_000) // campaign fee_override, else platform fee
+//! total_after_fee = effective_amount_raised - fee_total
 //!
 //! claimable(i)    = floor(total_after_fee * payout_bps(i) / 10_000)
 //! fee_slice(i)    = floor(fee_total       * payout_bps(i) / 10_000)
@@ -65,7 +66,7 @@
 //! fee_claim(last) = max(fee_slice(last), fee_total - sum(fee_slice(j) for already-claimed j))
 //! ```
 //!
-//! Worked example: `amount_raised = 1000`, fee 300 bps, three milestones of
+//! Worked example: `effective_amount_raised = 1000`, fee 300 bps, three milestones of
 //! 3333 / 3333 / 3334 bps.
 //!
 //! ```text
@@ -92,7 +93,7 @@
 //!
 //! | Error                    | When                                                        |
 //! |--------------------------|-------------------------------------------------------------|
-//! | `ValidationFailed`       | Bad plan (size, bps, ids, description), plan already set, or milestone already verified |
+//! | `ValidationFailed`       | Bad plan, plan set after a contribution, plan already set, or milestone already verified |
 //! | `CampaignNotActive`      | Campaign cancelled (or, when planning, already withdrawn)   |
 //! | `CampaignNotVerified`    | Claiming on an unverified campaign                          |
 //! | `FundsAlreadyWithdrawn`  | Claiming after the campaign was fully withdrawn             |
@@ -128,8 +129,8 @@ use crate::errors::Error;
 use crate::lifecycle::{get_campaign_or_error, require_not_paused};
 use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_milestones,
-    get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
-    set_campaign_milestones, set_milestone_claimed, set_total_raised_global,
+    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
+    set_campaign_milestones, set_milestone_claimed, set_total_raised_global, sub_token_liability,
 };
 use crate::types::Milestone;
 
@@ -149,8 +150,7 @@ pub(crate) fn has_claimed_milestone(env: &Env, campaign_id: u32) -> bool {
 /// Creator sets custom milestone payouts for a campaign (#783).
 /// Each milestone's `payout_bps` is a share of the withdrawable funds
 /// (after platform fee). The sum must equal `BPS_DENOMINATOR` (10_000).
-/// May only be called once per campaign and before any milestone is
-/// verified or claimed.
+/// May only be called once per campaign and before it receives any contributions.
 pub(crate) fn set_milestones(
     env: &Env,
     campaign_id: u32,
@@ -162,6 +162,9 @@ pub(crate) fn set_milestones(
 
     if campaign.is_cancelled() || campaign.funds_withdrawn() {
         return Err(Error::CampaignNotActive);
+    }
+    if campaign.amount_raised > 0 {
+        return Err(Error::ValidationFailed);
     }
     if milestones.is_empty() || milestones.len() > MAX_MILESTONES {
         return Err(Error::ValidationFailed);
@@ -272,10 +275,10 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
     if campaign.funds_withdrawn() {
         return Err(Error::FundsAlreadyWithdrawn);
     }
-    if campaign.amount_raised == 0 {
+    if campaign.effective_amount_raised == 0 {
         return Err(Error::NoFundsToWithdraw);
     }
-    if campaign.amount_raised < campaign.funding_goal {
+    if campaign.effective_amount_raised < campaign.funding_goal {
         return Err(Error::FundingGoalNotReached);
     }
 
@@ -304,12 +307,12 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         .fee_override
         .unwrap_or_else(|| get_platform_fee(env));
     let fee_total = campaign
-        .amount_raised
+        .effective_amount_raised
         .checked_mul(platform_fee as i128)
         .and_then(|n: i128| n.checked_add(crate::BPS_CEIL_OFFSET))
         .ok_or(Error::Overflow)?
         / crate::BPS_DENOMINATOR as i128;
-    let total_after_fee = campaign.amount_raised - fee_total;
+    let total_after_fee = campaign.effective_amount_raised - fee_total;
 
     // Compute sum of already claimed amounts to handle dust on last milestone.
     let mut claimed_bps: u32 = 0;
@@ -395,6 +398,10 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         total_raised.checked_sub(to_deduct).ok_or(Error::Overflow)?,
     );
 
+    // #1482: the milestone payout leaves the contract, reducing the campaign's
+    // outstanding liability in this token.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), to_deduct);
+
     // Check if all milestones claimed -> mark campaign completed.
     let all_claimed = {
         let mut all = true;
@@ -416,7 +423,17 @@ pub(crate) fn claim_milestone(env: &Env, campaign_id: u32, milestone_id: u32) ->
         decrement_active_campaign_count(env);
     }
 
-    let admin_addr = get_admin(env);
+    // Persist the payout marker before any token transfer (CEI pattern) so
+    // `get_campaign_payout_marker` advances with each milestone claim (#1680).
+    let payout_marker = env.ledger().sequence();
+    crate::storage::set_campaign_payout_marker(env, campaign_id, payout_marker);
+    env.events()
+        .publish(("payout_marker", campaign_id), payout_marker);
+
+    // Same recipient as `withdraw_funds`: the one snapshotted on first contribution, so an
+    // admin change between funding and claims cannot redirect fees (#1496).
+    let admin_addr = crate::storage::get_campaign_fee_recipient(env, campaign_id)
+        .unwrap_or_else(|| get_admin(env));
     let client = crate::lifecycle::campaign_token_client(env, campaign_id);
     if fee_claim > 0 {
         client.transfer(&env.current_contract_address(), &admin_addr, &fee_claim);
@@ -528,11 +545,11 @@ mod tests {
         ));
         // need verified and funded
         client.verify_campaign(&id);
+        // Set the plan before accepting the first contribution.
+        client.set_milestones(&id, &make_milestones(&env));
         // fund campaign to goal
         token_admin.mint(&c1, &2000);
         client.contribute(&id, &c1, &1000);
-        // set milestones (creator)
-        client.set_milestones(&id, &make_milestones(&env));
         // verify first milestone via admin
         client.verify_milestone(&admin, &id, &1);
         // claim first milestone should succeed (5000 bps = 50%)
@@ -547,6 +564,41 @@ mod tests {
         let camp = client.get_campaign(&id);
         assert!(camp.funds_withdrawn());
         assert!(!camp.is_active());
+    }
+
+    #[test]
+    fn test_milestone_payout_uses_effective_amount_raised() {
+        let (env, admin, creator, c1, _c2, token, token_admin, client) = setup_env();
+        let id = client.create_campaign(&make_params(
+            creator.clone(),
+            String::from_str(&env, "C"),
+            String::from_str(&env, "D"),
+            1000,
+            30,
+            Category::Learner,
+            false,
+            0,
+            0,
+        ));
+        client.verify_campaign(&id);
+        client.set_milestones(&id, &make_milestones(&env));
+        token_admin.mint(&c1, &2000);
+        client.contribute(&id, &c1, &1000);
+
+        env.as_contract(&client.address, || {
+            let mut campaign = crate::storage::get_campaign(&env, id).unwrap();
+            campaign.effective_amount_raised = 800;
+            crate::storage::set_campaign(&env, id, &campaign);
+        });
+
+        client.verify_milestone(&admin, &id, &1);
+        client.claim_milestone(&id, &1);
+        client.verify_milestone(&admin, &id, &2);
+        client.claim_milestone(&id, &2);
+
+        assert_eq!(token.balance(&creator), 776);
+        assert_eq!(token.balance(&admin), 24);
+        assert_eq!(token.balance(&client.address), 200);
     }
 
     #[test]
@@ -581,6 +633,30 @@ mod tests {
     }
 
     #[test]
+    fn test_set_milestones_rejected_after_first_contribution() {
+        let (env, _admin, creator, c1, _c2, _token, token_admin, client) = setup_env();
+        let id = client.create_campaign(&make_params(
+            creator.clone(),
+            String::from_str(&env, "C"),
+            String::from_str(&env, "D"),
+            1000,
+            30,
+            Category::Learner,
+            false,
+            0,
+            0,
+        ));
+
+        client.verify_campaign(&id);
+        token_admin.mint(&c1, &1000);
+        client.contribute(&id, &c1, &1000);
+        assert_eq!(
+            client.try_set_milestones(&id, &make_milestones(&env)),
+            Err(Ok(crate::Error::ValidationFailed))
+        );
+    }
+
+    #[test]
     fn test_withdraw_funds_blocked_when_milestones_exist() {
         let (env, admin, creator, c1, _c2, _token, token_admin, client) = setup_env();
         let id = client.create_campaign(&make_params(
@@ -595,9 +671,9 @@ mod tests {
             0,
         ));
         client.verify_campaign(&id);
+        client.set_milestones(&id, &make_milestones(&env));
         token_admin.mint(&c1, &2000);
         client.contribute(&id, &c1, &1000);
-        client.set_milestones(&id, &make_milestones(&env));
         client.verify_milestone(&admin, &id, &1);
         client.verify_milestone(&admin, &id, &2);
         // withdraw_funds should be blocked for milestone campaign
@@ -623,7 +699,6 @@ mod tests {
         ));
         client.verify_campaign(&id);
         token_admin.mint(&c1, &2000);
-        client.contribute(&id, &c1, &1000);
 
         let mut plan = Vec::new(&env);
         for (mid, bps) in [(1u32, 3333u32), (2, 3333), (3, 3334)] {
@@ -635,13 +710,19 @@ mod tests {
             });
         }
         client.set_milestones(&id, &plan);
+        client.contribute(&id, &c1, &1000);
 
         let mut creator_received = soroban_sdk::vec![&env];
         for mid in 1..=3u32 {
             client.verify_milestone(&admin, &id, &mid);
             let before = token.balance(&creator);
             client.claim_milestone(&id, &mid);
-            creator_received.push_back(token.balance(&creator) - before);
+            creator_received.push_back(
+                token
+                    .balance(&creator)
+                    .checked_sub(before)
+                    .expect("creator balance should only increase"),
+            );
         }
 
         assert_eq!(creator_received, soroban_sdk::vec![&env, 323i128, 323, 324]);
@@ -668,9 +749,9 @@ mod tests {
             0,
         ));
         client.verify_campaign(&id);
+        client.set_milestones(&id, &make_milestones(&env));
         token_admin.mint(&c1, &2000);
         client.contribute(&id, &c1, &1000);
-        client.set_milestones(&id, &make_milestones(&env));
 
         // batch-verify both milestones at once
         let newly_verified = client.batch_verify_milestones(&admin, &id);
@@ -699,9 +780,9 @@ mod tests {
             0,
         ));
         client.verify_campaign(&id);
+        client.set_milestones(&id, &make_milestones(&env));
         token_admin.mint(&c1, &2000);
         client.contribute(&id, &c1, &1000);
-        client.set_milestones(&id, &make_milestones(&env));
 
         client.batch_verify_milestones(&admin, &id);
         // Second call: nothing new to verify.

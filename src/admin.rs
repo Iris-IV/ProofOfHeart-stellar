@@ -215,6 +215,12 @@ pub(crate) fn set_creation_disabled_fn(env: &Env, disabled: bool) -> Result<(), 
 /// contributor and a `transfer` into a contract the platform never reviewed.
 /// Removing a token does not affect campaigns already denominated in it —
 /// their currency is pinned at creation — it only stops new ones.
+///
+/// #1482: delisting is intentionally allowed even while campaigns still hold
+/// balances in the token, because those campaigns must keep working. The
+/// balances are protected instead by `storage::get_token_liability`, which
+/// `rescue_stranded_tokens` subtracts from the contract balance before allowing
+/// any transfer — so a delisted token can never be used to sweep live escrow.
 pub(crate) fn set_token_allowed_fn(env: &Env, token: Address, allowed: bool) -> Result<(), Error> {
     let admin = ensure_admin!(env);
     bump_instance_ttl(env);
@@ -447,18 +453,70 @@ pub(crate) fn set_max_campaign_funding_goal_fn(
     Ok(())
 }
 
-pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
+pub(crate) struct MigrationStep {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub run: fn(&Env) -> Result<(), Error>,
+}
+
+fn noop_migration(_env: &Env) -> Result<(), Error> {
+    Ok(())
+}
+
+const MIGRATION_STEPS: &[MigrationStep] = &[
+    MigrationStep {
+        from_version: 0,
+        to_version: 1,
+        run: noop_migration,
+    },
+    MigrationStep {
+        from_version: 1,
+        to_version: 2,
+        run: noop_migration,
+    },
+];
+
+pub(crate) fn migrate_with_steps(
+    env: &Env,
+    admin: Address,
+    expected_old_version: u32,
+    target_version: u32,
+    steps: &[MigrationStep],
+) -> Result<(), Error> {
     ensure_admin!(env, &admin);
     let current = get_version(env);
     if current != expected_old_version {
+        return Err(Error::VersionMismatch);
+    }
+    if current >= target_version {
         return Err(Error::ValidationFailed);
     }
-    set_version(env, crate::CONTRACT_VERSION);
-    env.events().publish(
-        ("migrated",),
-        (expected_old_version, crate::CONTRACT_VERSION),
-    );
+
+    let mut v = current;
+    while v < target_version {
+        let step = steps
+            .iter()
+            .find(|s| s.from_version == v && s.to_version == v + 1)
+            .ok_or(Error::ValidationFailed)?;
+        (step.run)(env)?;
+        v += 1;
+    }
+
+    bump_instance_ttl(env);
+    set_version(env, target_version);
+    env.events()
+        .publish(("migrated",), (expected_old_version, target_version));
     Ok(())
+}
+
+pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
+    migrate_with_steps(
+        env,
+        admin,
+        expected_old_version,
+        crate::CONTRACT_VERSION,
+        MIGRATION_STEPS,
+    )
 }
 
 pub(crate) fn propose_token_update(
@@ -634,8 +692,10 @@ pub(crate) fn purge_voting_state(
     env: &Env,
     campaign_id: u32,
     voters: Vec<Address>,
+    start: u32,
+    limit: u32,
     finalize_aggregate: bool,
-) -> Result<(), Error> {
+) -> Result<Option<u32>, Error> {
     ensure_admin!(env);
 
     let campaign = get_campaign_or_error(env, campaign_id)?;
@@ -643,26 +703,30 @@ pub(crate) fn purge_voting_state(
         return Err(Error::ValidationFailed);
     }
 
-    if voters.is_empty() {
+    if voters.is_empty() || limit == 0 || start >= voters.len() {
         return Err(Error::ValidationFailed);
     }
 
     const MAX_VOTERS_PER_CALL: u32 = 50;
-    if voters.len() > MAX_VOTERS_PER_CALL {
-        return Err(Error::ValidationFailed);
+    let effective_limit = limit.min(MAX_VOTERS_PER_CALL);
+    let end = start.saturating_add(effective_limit).min(voters.len());
+
+    bump_instance_ttl(env);
+    for idx in start..end {
+        if let Some(voter) = voters.get(idx) {
+            remove_has_voted(env, campaign_id, &voter);
+        }
     }
 
-    for voter in voters.iter() {
-        remove_has_voted(env, campaign_id, &voter);
-    }
+    let next_cursor = if end < voters.len() { Some(end) } else { None };
 
-    if finalize_aggregate {
+    if finalize_aggregate && next_cursor.is_none() {
         remove_voting_state(env, campaign_id);
         env.events()
             .publish(("voting_state_purged", campaign_id), ());
     }
 
-    Ok(())
+    Ok(next_cursor)
 }
 
 pub(crate) fn resume_campaign(env: &Env, campaign_id: u32, caller: Address) -> Result<(), Error> {

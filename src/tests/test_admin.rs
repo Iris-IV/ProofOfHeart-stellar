@@ -1,6 +1,7 @@
 use super::helpers::*;
 use crate::{
-    Category, Error, CAMPAIGN_FUNDING_GOAL_MAX, CAMPAIGN_FUNDING_GOAL_MIN, TOKEN_UPDATE_DELAY_SECS,
+    storage, Category, Error, CAMPAIGN_DURATION_MAX_DAYS, CAMPAIGN_FUNDING_GOAL_MAX,
+    CAMPAIGN_FUNDING_GOAL_MIN, SECONDS_PER_DAY, TOKEN_UPDATE_DELAY_SECS,
 };
 use soroban_sdk::{Address, String};
 
@@ -32,6 +33,17 @@ fn test_update_platform_fee() {
 }
 
 // ── Admin transfer (two-step) ──────────────────────────────────────────
+
+// After creating an unverified campaign with your usual setup:
+let campaign = client.get_campaign(&campaign_id);
+env.ledger().with_mut(|l| l.timestamp = campaign.deadline + 1);
+
+let before = client.get_verified_campaign_count();
+assert_eq!(
+    client.try_verify_campaign(&campaign_id),
+    Err(Ok(Error::DeadlinePassed))
+);
+assert_eq!(client.get_verified_campaign_count(), before);
 
 #[test]
 fn test_admin_transfer_happy_path() {
@@ -864,6 +876,97 @@ fn test_category_duration_cap_non_admin_rejected() {
     let impostor = Address::generate(&env);
     let res = client.try_set_category_duration_cap(&impostor, &Category::Learner, &30);
     assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+}
+
+#[test]
+fn test_remove_category_duration_cap_restores_default_cap() {
+    let (env, admin, creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+
+    client.set_category_duration_cap(&admin, &Category::EducationalStartup, &30);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            storage::get_category_duration_cap(&env, Category::EducationalStartup),
+            Some(30)
+        );
+    });
+
+    // While the 30-day cap is active, 31 days is rejected and no campaign is created.
+    let res = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Capped Startup"),
+        String::from_str(&env, "Exceeds 30-day category cap"),
+        1_000,
+        31,
+        Category::EducationalStartup,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(res.unwrap_err().unwrap(), Error::InvalidDuration);
+    assert_eq!(client.get_campaign_count(), 0);
+
+    // Removing the cap clears storage and restores the default 365-day maximum.
+    client.remove_category_duration_cap(&admin, &Category::EducationalStartup);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            storage::get_category_duration_cap(&env, Category::EducationalStartup),
+            None
+        );
+    });
+
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Uncapped Startup"),
+        String::from_str(&env, "Falls back to default 365-day cap"),
+        1_000,
+        CAMPAIGN_DURATION_MAX_DAYS,
+        Category::EducationalStartup,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(id, 1);
+    assert_eq!(client.get_campaign_count(), 1);
+    env.as_contract(&client.address, || {
+        let start = storage::get_campaign_start_time(&env, id).unwrap();
+        let campaign = storage::get_campaign(&env, id).unwrap();
+        assert_eq!(
+            campaign.deadline,
+            start + CAMPAIGN_DURATION_MAX_DAYS * SECONDS_PER_DAY
+        );
+    });
+
+    // Default global maximum (365 days) is still enforced after removal.
+    let over_default = client.try_create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Over Global Cap"),
+        String::from_str(&env, "Exceeds global 365-day cap"),
+        1_000,
+        CAMPAIGN_DURATION_MAX_DAYS + 1,
+        Category::EducationalStartup,
+        false,
+        0,
+        0i128,
+    ));
+    assert_eq!(over_default.unwrap_err().unwrap(), Error::InvalidDuration);
+    assert_eq!(client.get_campaign_count(), 1);
+}
+
+#[test]
+fn test_remove_category_duration_cap_non_admin_rejected() {
+    let (env, admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+
+    client.set_category_duration_cap(&admin, &Category::EducationalStartup, &30);
+    let impostor = Address::generate(&env);
+    let res = client.try_remove_category_duration_cap(&impostor, &Category::EducationalStartup);
+    assert_eq!(res.unwrap_err().unwrap(), Error::NotAuthorized);
+
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            storage::get_category_duration_cap(&env, Category::EducationalStartup),
+            Some(30)
+        );
+    });
 }
 
 #[test]
