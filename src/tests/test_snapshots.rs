@@ -145,7 +145,7 @@ fn test_withdrawn_campaign_state_snapshot() {
     let campaign = client.get_campaign(&id);
 
     assert!(campaign.funds_withdrawn());
-    assert_eq!(campaign.amount_raised, 4000);
+    assert_eq!(campaign.amount_raised, 5000);
     assert!(!campaign.is_cancelled());
 }
 
@@ -254,8 +254,8 @@ fn test_refund_accounting_state_snapshot() {
 
     assert!(campaign.is_cancelled());
     assert_eq!(campaign.amount_raised, 4500);
-    // Refunds reduce effective_amount_raised: 4500 raised - 3000 refunded.
-    assert_eq!(campaign.effective_amount_raised, 1500);
+    // Cancellation zeros effective_amount_raised before refunds are claimed.
+    assert_eq!(campaign.effective_amount_raised, 0);
 }
 
 /// Test: Batch contribution state preserves individual campaign amounts

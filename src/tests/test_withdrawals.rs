@@ -754,7 +754,6 @@ fn test_milestone_and_lump_sum_payout_parity() {
         0i128,
     ));
     client2.verify_campaign(&ms_id);
-    client2.contribute(&ms_id, &contrib2, &1_000);
 
     // Set two milestones that together cover 100 % of the payout.
     let mut milestones: Vec<Milestone> = Vec::new(&env2);
@@ -771,6 +770,7 @@ fn test_milestone_and_lump_sum_payout_parity() {
         verified: false,
     });
     client2.set_milestones(&ms_id, &milestones);
+    client2.contribute(&ms_id, &contrib2, &1_000);
 
     // Verify and claim milestone 1 (50 %).
     client2.verify_milestone(&admin2, &ms_id, &1);
@@ -798,4 +798,65 @@ fn test_milestone_and_lump_sum_payout_parity() {
         client2.get_campaign(&ms_id).funds_withdrawn(),
         "milestone campaign must be marked withdrawn after all milestones claimed"
     );
+}
+
+#[test]
+fn test_get_campaign_payout_marker_advances_across_milestone_claims() {
+    let (env, admin, creator, contributor, _, token, token_admin, client) = setup_env();
+    token_admin.mint(&contributor, &1_000);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Milestone Marker"),
+        String::from_str(&env, "Payout marker must advance on every milestone claim"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+
+    let mut milestones: Vec<Milestone> = Vec::new(&env);
+    milestones.push_back(Milestone {
+        id: 1,
+        description: String::from_str(&env, "Milestone 1"),
+        payout_bps: 4_000,
+        verified: false,
+    });
+    milestones.push_back(Milestone {
+        id: 2,
+        description: String::from_str(&env, "Milestone 2"),
+        payout_bps: 6_000,
+        verified: false,
+    });
+    client.set_milestones(&campaign_id, &milestones);
+    client.contribute(&campaign_id, &contributor, &1_000);
+
+    assert_eq!(client.get_campaign_payout_marker(&campaign_id), None);
+
+    // Claim milestone 1 at ledger sequence 10 (40% of 970 = 388, fee 40% of 30 = 12).
+    client.verify_milestone(&admin, &campaign_id, &1);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 10;
+    });
+    client.claim_milestone(&campaign_id, &1);
+
+    assert_eq!(client.get_campaign_payout_marker(&campaign_id), Some(10));
+    assert_eq!(token.balance(&creator), 388);
+    assert_eq!(token.balance(&admin), 12);
+    assert!(!client.get_campaign(&campaign_id).funds_withdrawn());
+
+    // Claim milestone 2 at ledger sequence 25 (remaining 582 creator, 18 admin).
+    client.verify_milestone(&admin, &campaign_id, &2);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 25;
+    });
+    client.claim_milestone(&campaign_id, &2);
+
+    assert_eq!(client.get_campaign_payout_marker(&campaign_id), Some(25));
+    assert_eq!(token.balance(&creator), 970);
+    assert_eq!(token.balance(&admin), 30);
+    assert!(client.get_campaign(&campaign_id).funds_withdrawn());
 }

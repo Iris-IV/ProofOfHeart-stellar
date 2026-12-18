@@ -192,7 +192,7 @@ fn test_claim_revenue_after_single_refund_uses_live_raised() {
     client.contribute(&campaign_id, &contributor2, &1000);
 
     // Withdraw funds so funds_withdrawn = true (required for deposit/claim revenue).
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
     client.deposit_revenue(&campaign_id, &1000);
 
     // Simulate a refund for contributor1 via storage: zero out their contribution

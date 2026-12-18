@@ -34,10 +34,9 @@ use soroban_sdk::{Address, Env};
 use crate::errors::Error;
 use crate::lifecycle::{assert_admin, campaign_token_client, get_campaign_or_error};
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_campaign, get_campaign_count,
-    get_campaign_reserve, get_campaign_token, get_contributor_count, get_emergency_withdrawal,
-    get_revenue_pool, get_total_raised_global, remove_emergency_withdrawal, set_campaign,
-    set_emergency_withdrawal, set_total_raised_global,
+    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
+    get_emergency_withdrawal, get_total_raised_global, remove_emergency_withdrawal, set_campaign,
+    set_emergency_withdrawal, set_total_raised_global, sub_token_liability,
 };
 use crate::types::EmergencyWithdrawal;
 
@@ -163,6 +162,61 @@ pub(crate) fn cancel_emergency_withdrawal(
     Ok(())
 }
 
+/// Escrow still held for a campaign: the effective amount raised, less what
+/// milestone claims have already paid out (#1479).
+fn remaining_escrow(
+    env: &Env,
+    campaign: &crate::types::Campaign,
+    campaign_id: u32,
+) -> Result<i128, Error> {
+    let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
+    let mut claimed_total: i128 = 0;
+    for ms in milestones.iter() {
+        if crate::storage::is_milestone_claimed(env, campaign_id, ms.id) {
+            // claimed = effective_amount_raised * payout_bps / 10_000
+            let payout = campaign
+                .effective_amount_raised
+                .checked_mul(ms.payout_bps as i128)
+                .ok_or(Error::Overflow)?
+                .checked_div(10_000)
+                .ok_or(Error::Overflow)?;
+            claimed_total = claimed_total.checked_add(payout).ok_or(Error::Overflow)?;
+        }
+    }
+    campaign
+        .effective_amount_raised
+        .checked_sub(claimed_total)
+        .ok_or(Error::Overflow)
+}
+
+/// Removes an emergency-withdrawal proposal that can no longer be executed (#1491).
+///
+/// Only a proposal whose campaign is cancelled, already withdrawn, or has nothing
+/// left in escrow is cleared. Anything else is refused and kept. Returns `Ok`, so
+/// the removal persists. The cleanup lives in its own entrypoint because a call that
+/// returns `Err` has all its writes reverted.
+pub(crate) fn clear_stale_emergency_withdrawal(
+    env: &Env,
+    admin: Address,
+    campaign_id: u32,
+) -> Result<(), Error> {
+    assert_admin(env, &admin)?;
+    if get_emergency_withdrawal(env, campaign_id).is_none() {
+        return Err(Error::ValidationFailed);
+    }
+    let campaign = get_campaign_or_error(env, campaign_id)?;
+    let stale = campaign.is_cancelled()
+        || campaign.funds_withdrawn()
+        || remaining_escrow(env, &campaign, campaign_id)? <= 0;
+    if !stale {
+        return Err(Error::ValidationFailed);
+    }
+    remove_emergency_withdrawal(env, campaign_id);
+    env.events()
+        .publish(("emergency_withdrawal_cleared", campaign_id), ());
+    Ok(())
+}
+
 /// Executes a pending emergency withdrawal once its timelock has elapsed,
 /// transferring the campaign's escrowed principal to the recipient recorded
 /// at proposal time (#802).
@@ -177,9 +231,10 @@ pub(crate) fn cancel_emergency_withdrawal(
 ///   elapsed.
 /// * `CampaignNotFound` — the campaign disappeared (should not happen).
 /// * `CampaignNotActive` / `FundsAlreadyWithdrawn` — the campaign reached a
-///   terminal state after the proposal; the stale proposal is cleared.
-/// * `NoFundsToWithdraw` — nothing left to recover; the stale proposal is
-///   cleared.
+///   terminal state after the proposal. Use `clear_stale_emergency_withdrawal`
+///   to remove the proposal.
+/// * `NoFundsToWithdraw` — nothing left to recover. Use
+///   `clear_stale_emergency_withdrawal` to remove the proposal.
 pub(crate) fn execute_emergency_withdrawal(
     env: &Env,
     admin: Address,
@@ -195,43 +250,18 @@ pub(crate) fn execute_emergency_withdrawal(
 
     let mut campaign = get_campaign_or_error(env, campaign_id)?;
 
-    // The campaign could have been cancelled or withdrawn during the timelock
-    // window (e.g. a rescued creator key withdrew normally). Clear the now
-    // meaningless proposal rather than leaving it dangling.
+    // A cancelled or already-withdrawn campaign cannot be executed. The stale
+    // proposal is removed by `clear_stale_emergency_withdrawal`. Removing it here
+    // would be pointless: this call returns Err, and Soroban reverts its writes (#1491).
     if campaign.is_cancelled() {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::CampaignNotActive);
     }
     if campaign.funds_withdrawn() {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::FundsAlreadyWithdrawn);
     }
 
-    // Calculate how much has already been claimed via milestones (#1479).
-    // The emergency withdrawal can only transfer funds that remain in escrow.
-    let milestones = crate::storage::get_campaign_milestones(env, campaign_id);
-    let mut claimed_total: i128 = 0;
-    for ms in milestones.iter() {
-        if crate::storage::is_milestone_claimed(env, campaign_id, ms.id) {
-            // claimed = effective_amount_raised * payout_bps / 10_000
-            let payout = campaign
-                .effective_amount_raised
-                .checked_mul(ms.payout_bps as i128)
-                .ok_or(Error::Overflow)?
-                .checked_div(10_000)
-                .ok_or(Error::Overflow)?;
-            claimed_total = claimed_total.checked_add(payout).ok_or(Error::Overflow)?;
-        }
-    }
-
-    // Remaining escrow = effective_amount_raised - claimed_total
-    let amount = campaign
-        .effective_amount_raised
-        .checked_sub(claimed_total)
-        .ok_or(Error::Overflow)?;
-
+    let amount = remaining_escrow(env, &campaign, campaign_id)?;
     if amount <= 0 {
-        remove_emergency_withdrawal(env, campaign_id);
         return Err(Error::NoFundsToWithdraw);
     }
 
@@ -253,6 +283,10 @@ pub(crate) fn execute_emergency_withdrawal(
         total_raised.checked_sub(amount).ok_or(Error::Overflow)?,
     );
 
+    // #1482: the recovered escrow leaves the contract, so it stops backing a
+    // campaign liability in this token.
+    sub_token_liability(env, &get_campaign_token(env, campaign_id), amount);
+
     // Interaction last.
     let client = campaign_token_client(env, campaign_id);
     client.transfer(&env.current_contract_address(), &pending.recipient, &amount);
@@ -267,13 +301,18 @@ pub(crate) fn execute_emergency_withdrawal(
 
 /// Rescues stranded foreign tokens accidentally sent to the contract (#1037).
 ///
-/// Only non-escrow tokens may be rescued: `token` must differ from the
-/// platform token, must not be on the campaign-currency allowlist, and the
-/// requested amount must fit within the contract balance after reserving all
-/// campaign contribution, reserve, and revenue obligations in that token.
-/// This protects campaigns that remain pinned to a token after it is
-/// disallowed. Reuses `ValidationFailed` (error enum is at the 50-case XDR cap,
-/// so no new variant is introduced).
+/// Only genuinely stranded tokens may be rescued: `token` must differ from the
+/// platform token and must not be on the campaign-currency allowlist
+/// (allowlisted tokens may be live campaign escrow).
+///
+/// #1482: the allowlist alone is not enough. Delisting a token
+/// (`set_token_allowed(token, false)`) must never turn the escrow, reserves
+/// and revenue pools that campaigns still hold in that token into something
+/// rescue can sweep. The contract therefore keeps a per-token liability — the
+/// sum of balances owed to campaigns denominated in it — and rescue may only
+/// move the balance *above* that figure. Contributor funds are never
+/// reachable via this path. Reuses `ValidationFailed` (error enum is at the
+/// 50-case XDR cap, so no new variant is introduced).
 pub(crate) fn rescue_stranded_tokens(
     env: &Env,
     admin: Address,
@@ -291,50 +330,21 @@ pub(crate) fn rescue_stranded_tokens(
     if crate::storage::is_token_allowed(env, &token) {
         return Err(Error::ValidationFailed);
     }
-
-    // The allowlist only controls new campaign creation; campaigns keep their
-    // pinned token after it is removed. Reserve all funds attributable to
-    // campaigns in this token before considering any balance recoverable.
-    // Cancelled campaigns use the original raised total as a conservative
-    // bound while refunds remain outstanding. Pending creator reserves and
-    // revenue pools are also obligations, even after contribution withdrawal.
-    let contract_address = env.current_contract_address();
-    let contract_balance = soroban_sdk::token::Client::new(env, &token).balance(&contract_address);
-    let maximum_escrow = contract_balance
-        .checked_sub(amount)
-        .ok_or(Error::ValidationFailed)?;
-    let mut escrowed = 0i128;
-    for campaign_id in 1..=get_campaign_count(env) {
-        let campaign = get_campaign(env, campaign_id).ok_or(Error::ValidationFailed)?;
-        if get_campaign_token(env, campaign_id) != token {
-            continue;
-        }
-
-        let contribution_escrow =
-            if campaign.is_cancelled() && get_contributor_count(env, campaign_id) > 0 {
-                campaign.amount_raised
-            } else if campaign.funds_withdrawn() {
-                0
-            } else {
-                campaign.effective_amount_raised
-            };
-        let reserve = get_campaign_reserve(env, campaign_id)
-            .filter(|reserve| !reserve.released)
-            .map(|reserve| reserve.amount)
-            .unwrap_or(0);
-        let revenue_pool = get_revenue_pool(env, campaign_id);
-        escrowed = escrowed
-            .checked_add(contribution_escrow)
-            .and_then(|total| total.checked_add(reserve))
-            .and_then(|total| total.checked_add(revenue_pool))
-            .ok_or(Error::Overflow)?;
-        if escrowed > maximum_escrow {
-            return Err(Error::ValidationFailed);
-        }
+    // #1482: only the part of the balance that exceeds the tokens owed to
+    // campaigns in this currency is truly stranded. This holds whether or not
+    // the token is still allowlisted, so delisting cannot expose live balances.
+    let balance = soroban_sdk::token::Client::new(env, &token)
+        .balance(&env.current_contract_address());
+    let excess = balance.saturating_sub(crate::storage::get_token_liability(env, &token));
+    if amount > excess {
+        return Err(Error::ValidationFailed);
     }
-
     bump_instance_ttl(env);
-    soroban_sdk::token::Client::new(env, &token).transfer(&contract_address, &to, &amount);
+    soroban_sdk::token::Client::new(env, &token).transfer(
+        &env.current_contract_address(),
+        &to,
+        &amount,
+    );
     env.events()
         .publish(("stranded_tokens_rescued", token, to), amount);
     Ok(())

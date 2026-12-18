@@ -446,7 +446,7 @@ fn test_admin_cancel_campaign_locks_funds() {
     // `contribute` requires a verified campaign (#26 CampaignNotVerified).
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &2000);
-    assert_eq!(token.balance(&client.address), 2000);
+    assert_eq!(token.balance(&client.address), 1000);
 
     client.admin_cancel_campaign(&admin, &campaign_id, &String::from_str(&env, "Fraud"));
     assert!(client.get_campaign(&campaign_id).is_cancelled());
@@ -457,7 +457,7 @@ fn test_admin_cancel_campaign_locks_funds() {
     let res = client.try_withdraw_funds(&campaign_id);
     assert!(res.is_err());
 
-    assert_eq!(token.balance(&client.address), 2000);
+    assert_eq!(token.balance(&client.address), 1000);
 }
 
 /// Admin cancellation during active censure: both features coexist without

@@ -258,11 +258,11 @@ fn test_remove_personal_cap_restores_no_cap_state() {
     assert_eq!(client.get_personal_cap(&campaign_id, &contributor1), 500);
 
     client.remove_personal_cap(&campaign_id, &contributor1);
+    let events = env.events().all();
     assert_eq!(client.get_personal_cap(&campaign_id, &contributor1), 0);
 
     // The removal event is published with (symbol, campaign_id, contributor)
     // as topics.
-    let events = env.events().all();
     let last = events.last().unwrap();
     let topics = &last.1;
     assert_eq!(topics.len(), 3);

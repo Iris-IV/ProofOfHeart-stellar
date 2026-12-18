@@ -46,7 +46,7 @@ A compromised or malicious admin can:
 1. **Force-verify fraudulent campaigns** via `admin_verify`, allowing unreviewed fundraisers to withdraw funds
 2. **Set `fee_override` to 0** on high-value campaigns, redirecting the platform's revenue
 3. **Retroactively increase vesting delays** via `set_vesting_params`, locking creator funds indefinitely
-4. **Pause the contract**, freezing all operations and contributor refunds
+4. **Pause the contract**, freezing all operations except contributor refunds, which stay available so that funds can always return to their owners
 5. **Migrate to a malicious token** contract via `propose_token_update` (bounded by `TOKEN_UPDATE_DELAY_SECS` timelock, currently 7 days)
 6. **Disable campaign creation** via `set_creation_disabled`, effectively shutting down the platform
 7. **Purge voting records** to hide evidence or allow re-voting on critical decisions
@@ -110,7 +110,7 @@ Subscribe to these contract events to detect a hostile emergency withdrawal atte
 | `admin_transfer_initiated` | Admin key rotation queued | Verify new admin address; pause contributions if unrecognised |
 | `fee_updated` | Platform fee changed | Alert if fee raised above baseline; track in campaign UI |
 | `withdrawal` | Creator or admin withdrawal | Cross-check fee recipient address in event payload |
-| `contract_paused` | Contract frozen | Investigate immediately; contributors cannot refund while paused |
+| `contract_paused` | Contract frozen | Investigate immediately; contributor refunds stay available while paused, but fund movements to creators and admins do not |
 
 To subscribe on-chain, use the Stellar Horizon event-streaming API or the `soroban events` CLI:
 

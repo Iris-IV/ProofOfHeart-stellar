@@ -514,7 +514,7 @@ fn test_emergency_withdrawal_zero_contribution_campaign() {
 #[test]
 fn test_cancelled_proposal_is_cleared_without_moving_funds() {
     let (env, admin, creator, contributor, _c2, token, token_admin, client) = setup_env();
-    let (campaign_id, goal) =
+    let (campaign_id, _goal) =
         goal_met_campaign(&env, &client, &creator, &contributor, &token_admin);
     let recipient = Address::generate(&env);
 
@@ -529,8 +529,8 @@ fn test_cancelled_proposal_is_cleared_without_moving_funds() {
             .unwrap(),
         Error::CampaignNotActive
     );
+    client.clear_stale_emergency_withdrawal(&admin, &campaign_id);
     assert_eq!(client.get_emergency_withdrawal(&campaign_id), None);
     assert_eq!(token.balance(&recipient), 0);
     assert_eq!(client.get_campaign(&campaign_id).effective_amount_raised, 0);
-    let _ = goal;
 }

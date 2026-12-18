@@ -94,7 +94,7 @@ Automatically set on either of two anomaly triggers during `contribute()`:
 - **Huge contribution** — A single contribution exceeds 200% of the campaign's `funding_goal` (`amount * 10000 > funding_goal * 20000`). Emits `("auto_paused",)` with `("huge_contribution", amount)`.
 - **Burst** — More than 10 contributions to the same campaign in a single ledger (block). Emits `("auto_paused",)` with `("burst", block_count)`.
 
-In both cases the contribution is rejected (`ContractPaused` error) and the storage write is rolled back, so `AutoPaused` never persists in production — the flag is always cleared on the next successful call. This caveat is important for indexers.
+In both cases the contribution is rejected (`ContributionRejectedByAnomalyGuard` error, #1432) and the storage write is rolled back, so `AutoPaused` never persists in production — the flag is always cleared on the next successful call. The contract is **not** paused by this rejection: wallets and frontends must not map `ContributionRejectedByAnomalyGuard` to a "platform is paused" message. This caveat is important for indexers.
 
 - Blocks all state-changing operations (same as manual pause).
 - Cleared by:
