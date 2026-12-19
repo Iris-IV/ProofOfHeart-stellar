@@ -49,6 +49,29 @@ fn dynamic_weight_reflects_donor_history() {
     assert_eq!(client.get_dynamic_voting_weight(&id2, &c1), 10_000);
 }
 
+#[test]
+fn dynamic_weight_returns_to_previous_value_after_full_refund() {
+    let (env, _admin, creator, c1, _c2, _token, token_admin, client) = setup_env();
+    token_admin.mint(&c1, &10_000);
+    let id = make_campaign(&env, &client, &creator, 1_000, "Refund weight");
+    client.verify_campaign(&id);
+
+    let before = client.get_dynamic_voting_weight(&id, &c1);
+    assert_eq!(before, 10_000);
+
+    client.contribute(&id, &c1, &400);
+    assert_eq!(client.get_donor_total_contributed(&c1), 400);
+    // Weight is unchanged by a contribution: balance falls by 400 and the
+    // history component rises by 400.
+    assert_eq!(client.get_dynamic_voting_weight(&id, &c1), before);
+
+    client.cancel_campaign(&id);
+    client.claim_refund(&id, &c1);
+
+    assert_eq!(client.get_donor_total_contributed(&c1), 0);
+    assert_eq!(client.get_dynamic_voting_weight(&id, &c1), before);
+}
+
 // ── #1052 cancellation penalty ──────────────────────────────────────────────
 
 #[test]
@@ -159,7 +182,14 @@ fn vote_delegation_happy_path() {
     assert_eq!(client.get_delegate(&c1), Some(c2.clone()));
 
     // c2 casts delegated vote on behalf of c1
+    let expected_weight = client.get_dynamic_voting_weight(&id, &c1);
     client.cast_delegated_vote(&id, &c2, &c1, &true);
+    let payload: (Address, bool, i128) = {
+        let events = env.events().all();
+        let last = events.last().unwrap();
+        soroban_sdk::FromVal::from_val(&env, &last.2)
+    };
+    assert_eq!(payload, (c1.clone(), true, expected_weight));
 
     // c1 cannot vote again directly
     assert_eq!(
