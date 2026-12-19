@@ -552,6 +552,57 @@ fn test_issue_2_batch_contribute_capped_to_remaining_capacity_and_goal_reached()
 }
 
 #[test]
+fn test_single_and_batch_partial_fill_produce_identical_state() {
+    let (env, _admin, creator, c1, _c2, token, token_admin, client) = setup_env();
+    token_admin.mint(&c1, &5_000);
+
+    let single_id = make_campaign(&env, &client, &creator, 1_000, "Single Partial Fill");
+    let batch_id = make_campaign(&env, &client, &creator, 1_000, "Batch Partial Fill");
+    client.verify_campaign(&single_id);
+    client.verify_campaign(&batch_id);
+
+    client.contribute(&single_id, &c1, &1_200);
+    let batch = soroban_sdk::vec![&env, (batch_id, 1_200)];
+    client.batch_contribute(&c1, &batch);
+
+    let single = client.get_campaign(&single_id);
+    let batched = client.get_campaign(&batch_id);
+    assert_eq!(single.amount_raised, batched.amount_raised);
+    assert_eq!(single.amount_raised, 1_000);
+    assert_eq!(
+        client.get_contribution(&single_id, &c1),
+        client.get_contribution(&batch_id, &c1)
+    );
+    assert_eq!(
+        client.get_lifetime_contribution(&single_id, &c1),
+        client.get_lifetime_contribution(&batch_id, &c1)
+    );
+    assert_eq!(
+        client.get_campaign_stats(&single_id).top_contributor,
+        client.get_campaign_stats(&batch_id).top_contributor
+    );
+    assert_eq!(token.balance(&c1), 3_000);
+    assert_eq!(token.balance(&client.address), 2_000);
+}
+
+#[test]
+fn test_campaign_creator_cannot_vote_directly_or_through_delegate() {
+    let (env, _admin, creator, _c1, _c2, _token, token_admin, client) = setup_env();
+    token_admin.mint(&creator, &10_000);
+    let id = make_campaign(&env, &client, &creator, 1_000, "Creator Vote Rejected");
+
+    let direct = client.try_vote_on_campaign(&id, &creator, &true);
+    assert_eq!(direct.unwrap_err().unwrap(), Error::NotAuthorized);
+
+    let delegate = Address::generate(&env);
+    client.delegate_votes(&creator, &delegate);
+    let delegated = client.try_cast_delegated_vote(&id, &delegate, &creator, &true);
+    assert_eq!(delegated.unwrap_err().unwrap(), Error::NotAuthorized);
+    assert_eq!(client.get_approve_votes(&id), 0);
+    assert!(!client.has_voted(&id, &creator));
+}
+
+#[test]
 fn test_issue_3_personal_cap_enforced_against_lifetime_when_current_differs() {
     let (env, _admin, creator, c1, _c2, _token, token_admin, client) = setup_env();
     let id = make_campaign(&env, &client, &creator, 5_000, "Personal Cap Lifetime Test");

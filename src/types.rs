@@ -99,6 +99,20 @@ impl Campaign {
     }
 }
 
+/// A single contribution in a batch. Each item is authorised and accounted for
+/// independently so a batch produces exactly the same state as calling
+/// `contribute` once per item.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContributionItem {
+    /// Campaign to fund.
+    pub campaign_id: u32,
+    /// Address funding the campaign (must authorise the call).
+    pub contributor: Address,
+    /// Requested amount; only the remaining funding-goal capacity is accepted.
+    pub amount: i128,
+}
+
 /// Aggregate platform metrics for dashboard and indexer consumers.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]

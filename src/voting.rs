@@ -146,6 +146,11 @@ fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i
 /// report in its event payload.
 fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> Result<i128, Error> {
     let campaign = get_campaign_or_error(env, campaign_id)?;
+    // The creator cannot influence verification either directly or through a
+    // delegated voter record; both entry points share this tally path.
+    if voter == &campaign.creator {
+        return Err(Error::NotAuthorized);
+    }
     if campaign.funds_withdrawn() {
         return Err(Error::CampaignNotActive);
     }
