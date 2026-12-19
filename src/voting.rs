@@ -138,6 +138,7 @@ fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i
 /// # Errors
 /// * `CampaignNotFound`, `CampaignNotActive`, `DeadlinePassed`,
 ///   `CampaignAlreadyVerified` - the campaign cannot take votes.
+/// * `NotAuthorized` - the campaign creator cannot vote on their own campaign.
 /// * `NotTokenHolder` - `voter` holds no platform tokens or is below the minimum.
 /// * `AlreadyVoted` - `voter` has already voted on this campaign.
 /// * `Overflow` - a counter would overflow.

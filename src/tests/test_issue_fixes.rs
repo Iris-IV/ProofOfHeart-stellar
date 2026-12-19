@@ -205,6 +205,24 @@ fn vote_delegation_happy_path() {
 }
 
 #[test]
+fn campaign_creator_cannot_vote_directly_or_by_delegate() {
+    let (env, _admin, creator, delegate, _, _token, token_admin, client) = setup_env();
+    token_admin.mint(&creator, &5_000);
+
+    let id = make_campaign(&env, &client, &creator, 1_000, "No creator self-vote");
+    assert_eq!(
+        client.try_vote_on_campaign(&id, &creator, &true),
+        Err(Ok(Error::NotAuthorized))
+    );
+
+    client.delegate_votes(&creator, &delegate);
+    assert_eq!(
+        client.try_cast_delegated_vote(&id, &delegate, &creator, &true),
+        Err(Ok(Error::NotAuthorized))
+    );
+}
+
+#[test]
 fn vote_delegation_self_delegation_rejected() {
     let (_env, _admin, _creator, c1, _c2, _token, token_admin, client) = setup_env();
     token_admin.mint(&c1, &5_000);
