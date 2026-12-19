@@ -1325,11 +1325,139 @@ fn test_flash_loan_style_balance_inflation_cannot_change_vote_tally() {
 
     client.vote_on_campaign(&campaign_id, &voter, &true);
 
-    // Simulate a flash-loan-style balance spike after the vote was recorded.
+    // The weight is snapshotted from the balance at vote time (100), so a
+    // post-vote balance spike cannot rewrite what the vote counted.
     token_admin.mint(&voter, &(i128::MAX / 2));
     assert_eq!(client.get_approve_votes(&campaign_id), 1);
     env.as_contract(&client.address, || {
-        assert_eq!(crate::storage::get_approve_weight(&env, campaign_id), 1);
+        assert_eq!(crate::storage::get_approve_weight(&env, campaign_id), 100);
         assert_eq!(crate::storage::get_reject_weight(&env, campaign_id), 0);
     });
+}
+
+#[test]
+fn test_vote_tally_and_event_use_dynamic_weight() {
+    let (env, _admin, creator, voter, _c2, _token, token_admin, client) = setup_env();
+    token_admin.mint(&voter, &1_000);
+
+    // Build contribution history on a first (verified) campaign. Donor history
+    // is global, so it carries to the campaign we vote on below.
+    let funding_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Funding"),
+        String::from_str(&env, "Build donor history"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    client.verify_campaign(&funding_id);
+    client.contribute(&funding_id, &voter, &400);
+    assert_eq!(client.get_donor_total_contributed(&voter), 400);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Weighted vote"),
+        String::from_str(&env, "Tally uses dynamic weight"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+
+    // Balance 600 + net contribution history 400 = 1000.
+    let expected_weight = client.get_dynamic_voting_weight(&campaign_id, &voter);
+    assert_eq!(expected_weight, 1_000);
+
+    client.vote_on_campaign(&campaign_id, &voter, &true);
+
+    // SDK 22 keeps only the last invocation's events, so capture them before
+    // any further contract calls.
+    let payload = {
+        let events = env.events().all();
+        let last = events.last().unwrap();
+        let payload: (bool, i128) = soroban_sdk::FromVal::from_val(&env, &last.2);
+        payload
+    };
+    assert_eq!(payload, (true, expected_weight));
+
+    assert_eq!(client.get_approve_votes(&campaign_id), 1);
+    env.as_contract(&client.address, || {
+        assert_eq!(
+            crate::storage::get_approve_weight(&env, campaign_id),
+            expected_weight
+        );
+    });
+}
+
+#[test]
+fn test_verification_uses_weighted_approval_not_vote_count() {
+    let (env, admin, creator, whale, a1, _token, token_admin, client) = setup_env();
+    let a2 = Address::generate(&env);
+    let a3 = Address::generate(&env);
+    token_admin.mint(&whale, &1_000);
+    token_admin.mint(&a1, &1);
+    token_admin.mint(&a2, &1);
+    token_admin.mint(&a3, &1);
+
+    // Quorum counts distinct voters (3), threshold is stake-weighted.
+    client.set_voting_params(&admin, &3, &6_000);
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Weighted verification"),
+        String::from_str(&env, "Weight decides approval"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+
+    // Three tiny approve votes (count majority) versus one whale reject vote.
+    client.vote_on_campaign(&id, &a1, &true);
+    client.vote_on_campaign(&id, &a2, &true);
+    client.vote_on_campaign(&id, &a3, &true);
+    client.vote_on_campaign(&id, &whale, &false);
+
+    assert_eq!(client.get_approve_votes(&id), 3);
+    assert_eq!(client.get_reject_votes(&id), 1);
+    // Count-based approval would be 75% and pass; weighted it is ~0.3% and fails.
+    let res = client.try_verify_campaign_with_votes(&id);
+    assert_eq!(res.unwrap_err().unwrap(), Error::VotingThresholdNotMet);
+}
+
+#[test]
+fn test_verification_passes_when_weight_favours_minority_count() {
+    let (env, admin, creator, whale, r1, _token, token_admin, client) = setup_env();
+    let r2 = Address::generate(&env);
+    token_admin.mint(&whale, &1_000);
+    token_admin.mint(&r1, &1);
+    token_admin.mint(&r2, &1);
+
+    client.set_voting_params(&admin, &3, &6_000);
+    let id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Whale approval"),
+        String::from_str(&env, "Weighted approval passes"),
+        1_000,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+
+    client.vote_on_campaign(&id, &whale, &true);
+    client.vote_on_campaign(&id, &r1, &false);
+    client.vote_on_campaign(&id, &r2, &false);
+
+    assert_eq!(client.get_approve_votes(&id), 1);
+    assert_eq!(client.get_reject_votes(&id), 2);
+    client.verify_campaign_with_votes(&id);
+    assert!(client.get_campaign(&id).is_verified());
 }

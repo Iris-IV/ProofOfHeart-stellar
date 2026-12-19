@@ -41,7 +41,13 @@ pub fn save_campaign(env: &Env, user: Address, campaign_id: u32) -> Result<(), E
     // Ensure the campaign actually exists before letting it be bookmarked.
     get_campaign_or_error(env, campaign_id)?;
 
-    let mut saved = get_saved_campaigns(env, &user);
+    let raw_saved = get_saved_campaigns(env, &user);
+    let mut saved = live_saved_campaigns(env, &user);
+    if saved.len() != raw_saved.len() {
+        // Persist the lazy prune before enforcing the quota. If the quota check
+        // fails, Soroban rolls back this write together with the invocation.
+        set_saved_campaigns(env, &user, &saved);
+    }
     if saved.iter().any(|id| id == campaign_id) {
         return Err(Error::CampaignAlreadyBookmarked);
     }
@@ -56,6 +62,19 @@ pub fn save_campaign(env: &Env, user: Address, campaign_id: u32) -> Result<(), E
         .publish(("campaign_bookmarked", user), campaign_id);
 
     Ok(())
+}
+
+/// Returns the wallet's saved campaign IDs that still refer to live campaigns.
+/// Cancelled and missing campaigns do not consume the bookmark quota.
+fn live_saved_campaigns(env: &Env, user: &Address) -> Vec<u32> {
+    let saved = get_saved_campaigns(env, user);
+    let mut live = Vec::new(env);
+    for campaign_id in saved.iter() {
+        if matches!(get_campaign(env, campaign_id), Some(campaign) if !campaign.is_cancelled()) {
+            live.push_back(campaign_id);
+        }
+    }
+    live
 }
 
 /// Removes `campaign_id` from `user`'s saved-campaigns list.
@@ -135,16 +154,7 @@ pub fn batch_save_campaigns(env: &Env, user: Address, campaign_ids: Vec<u32>) ->
 /// any wallet/app can display another wallet's saved causes, and receives
 /// only live bookmarks without needing a separate lookup per id (#667).
 pub fn get_saved(env: &Env, user: Address) -> Vec<u32> {
-    let saved = get_saved_campaigns(env, &user);
-
-    let mut live = Vec::new(env);
-    for campaign_id in saved.iter() {
-        match get_campaign(env, campaign_id) {
-            Some(campaign) if !campaign.is_cancelled() => live.push_back(campaign_id),
-            _ => {}
-        }
-    }
-    live
+    live_saved_campaigns(env, &user)
 }
 
 /// Returns the number of `user`'s live (non-cancelled) bookmarks. This is a
@@ -339,6 +349,65 @@ mod tests {
             client.get_saved_campaigns(&user).len(),
             MAX_BOOKMARKS_PER_WALLET
         );
+    }
+
+    #[test]
+    fn test_cancelled_bookmarks_do_not_count_toward_limit() {
+        let (env, _admin, creator, user, _c2, _token, _token_admin, client) = setup_env();
+
+        let campaign = crate::types::Campaign {
+            id: 1,
+            creator: creator.clone(),
+            first_creator: creator.clone(),
+            pending_creator: crate::types::MaybePendingCreator::None,
+            pending_creator_expiry: 0,
+            title: String::from_str(&env, "T"),
+            description: String::from_str(&env, "D"),
+            funding_goal: 1000,
+            deadline: 100000,
+            amount_raised: 0,
+            status: crate::types::CAMPAIGN_ACTIVE,
+            category: Category::Learner,
+            has_revenue_sharing: false,
+            revenue_share_percentage: 0,
+            max_contribution_per_user: 0,
+            fee_override: None,
+            deadline_extended: false,
+            effective_amount_raised: 0,
+        };
+        env.as_contract(&client.address, || {
+            for id in 1..=(MAX_BOOKMARKS_PER_WALLET + 1) {
+                let mut stored = campaign.clone();
+                stored.id = id;
+                crate::storage::set_campaign(&env, id, &stored);
+            }
+        });
+
+        for id in 1..=MAX_BOOKMARKS_PER_WALLET {
+            client.save_campaign(&user, &id);
+        }
+        assert_eq!(
+            client.get_saved_campaigns_count(&user),
+            MAX_BOOKMARKS_PER_WALLET
+        );
+
+        let cancelled_id = 1;
+        client.cancel_campaign(&cancelled_id);
+        assert_eq!(client.get_saved_campaigns_count(&user), MAX_BOOKMARKS_PER_WALLET - 1);
+
+        let replacement_id = MAX_BOOKMARKS_PER_WALLET + 1;
+        client.save_campaign(&user, &replacement_id);
+
+        assert_eq!(
+            client.get_saved_campaigns_count(&user),
+            MAX_BOOKMARKS_PER_WALLET
+        );
+        let raw_saved = env.as_contract(&client.address, || {
+            crate::storage::get_saved_campaigns(&env, &user)
+        });
+        assert_eq!(raw_saved.len(), MAX_BOOKMARKS_PER_WALLET);
+        assert!(!raw_saved.contains(&cancelled_id));
+        assert!(raw_saved.contains(&replacement_id));
     }
 
     #[test]

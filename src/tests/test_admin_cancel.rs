@@ -82,6 +82,7 @@ fn test_admin_cancel_campaign_rejected_after_withdrawal() {
     let campaign_id = make_campaign(&env, &client, &creator, goal, 0);
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &goal);
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
 
     // `require_active_campaign` fires first — `withdraw_funds` already
@@ -127,6 +128,9 @@ fn test_admin_cancel_campaign_emits_revenue_pool_in_event() {
     env.as_contract(&client.address, || {
         crate::storage::set_revenue_pool(&env, campaign_id, 3000);
     });
+    // admin_cancel transfers the orphaned pool back to the creator, so the
+    // contract must actually hold those tokens.
+    token_admin.mint(&client.address, &3000);
 
     assert_eq!(client.get_revenue_pool(&campaign_id), 3000);
 
@@ -141,6 +145,36 @@ fn test_admin_cancel_campaign_emits_revenue_pool_in_event() {
     assert_eq!(payload.1, reason);
     assert_eq!(payload.2, 800); // effective_amount_raised
     assert_eq!(payload.3, 3000); // orphaned revenue pool
+}
+
+#[test]
+fn test_admin_cancel_event_reports_pre_cancel_effective_amount() {
+    let (env, admin, creator, contributor1, _, _token, token_admin, client) = setup_env();
+    token_admin.mint(&contributor1, &2000);
+
+    let campaign_id = make_campaign(&env, &client, &creator, 1000, 7);
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &700);
+
+    let before = client.get_campaign(&campaign_id).effective_amount_raised;
+    assert_eq!(before, 700);
+
+    client.admin_cancel_campaign(&admin, &campaign_id, &String::from_str(&env, "fraud"));
+
+    // SDK 22 keeps only the last invocation's events, so read them before the
+    // `get_campaign` call below.
+    let payload = {
+        let events = env.events().all();
+        let last_event = events.last().unwrap();
+        let payload: (Address, String, i128, i128) =
+            soroban_sdk::FromVal::from_val(&env, &last_event.2);
+        payload
+    };
+    // Stored state is zeroed for indexers/dashboards, but the event must carry
+    // the amount that was actually cancelled.
+    assert_eq!(client.get_campaign(&campaign_id).effective_amount_raised, 0);
+    assert_eq!(payload.2, before);
+    assert_eq!(payload.2, 700);
 }
 
 #[test]
@@ -180,16 +214,22 @@ fn test_admin_cancel_campaign_refunds_revenue_pool_and_zeroes_pool() {
 
     // Simulate revenue deposited in revenue pool and contract balance
     let rev_amount = 500i128;
-    token_admin.mint(&env.current_contract_address(), &rev_amount);
-    storage::set_revenue_pool(&env, campaign_id, rev_amount);
+    token_admin.mint(&client.address, &rev_amount);
+    env.as_contract(&client.address, || {
+        storage::set_revenue_pool(&env, campaign_id, rev_amount);
+    });
 
     let creator_balance_before = token.balance(&creator);
-    assert_eq!(storage::get_revenue_pool(&env, campaign_id), rev_amount);
+    env.as_contract(&client.address, || {
+        assert_eq!(storage::get_revenue_pool(&env, campaign_id), rev_amount);
+    });
 
     client.admin_cancel_campaign(&admin, &campaign_id, &String::from_str(&env, "fraud"));
 
     // Revenue pool is refunded to creator and zeroed in storage (#858)
-    assert_eq!(storage::get_revenue_pool(&env, campaign_id), 0);
+    env.as_contract(&client.address, || {
+        assert_eq!(storage::get_revenue_pool(&env, campaign_id), 0);
+    });
     assert_eq!(token.balance(&creator), creator_balance_before + rev_amount);
 }
 
@@ -257,7 +297,10 @@ fn test_admin_can_cancel_when_creator_cannot_post_goal() {
     let c = client.get_campaign(&campaign_id);
     assert!(c.amount_raised >= c.funding_goal);
     let creator_cancel = client.try_cancel_campaign(&campaign_id);
-    assert_eq!(creator_cancel, Err(Ok(Error::GoalMetCancellationNotAllowed)));
+    assert_eq!(
+        creator_cancel,
+        Err(Ok(Error::GoalMetCancellationNotAllowed))
+    );
 
     // Admin can still cancel despite creator being blocked
     client.admin_cancel_campaign(&admin, &campaign_id, &String::from_str(&env, "fraud"));
@@ -297,6 +340,7 @@ fn test_admin_cancel_fails_when_campaign_already_inactive() {
     client.contribute(&campaign_id, &contributor1, &goal);
 
     // Withdrawal deactivates the campaign
+    advance_past_deadline(&env, &client, campaign_id);
     client.withdraw_funds(&campaign_id);
     assert!(!client.get_campaign(&campaign_id).is_active());
 
@@ -326,8 +370,7 @@ fn test_admin_cancel_campaign_cannot_be_cancelled_twice() {
 /// Admin cancellation with refunds tracked correctly across multiple contributors.
 #[test]
 fn test_admin_cancel_with_multiple_contributors_all_refund() {
-    let (env, admin, creator, contributor1, contributor2, token, token_admin, client) =
-        setup_env();
+    let (env, admin, creator, contributor1, contributor2, token, token_admin, client) = setup_env();
     let goal = 1000i128;
     token_admin.mint(&contributor1, &600);
     token_admin.mint(&contributor2, &400);

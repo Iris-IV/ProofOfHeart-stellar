@@ -4,13 +4,13 @@ use crate::errors::Error;
 use crate::lifecycle::{require_not_paused, transition, CampaignState};
 use crate::storage::{
     bump_campaign, bump_instance_ttl, bump_votes, extend_ttl, get_approval_threshold_bps,
-    get_approve_votes, get_approve_weight, get_category_voting_threshold_bps,
-    get_donor_total_contributed, get_has_voted, get_lifetime_contribution, get_min_votes_quorum,
-    get_min_voting_balance, get_reject_votes, get_reject_weight, get_vote_delegate,
-    get_vote_snapshot_ledger, increment_verified_campaign_count, remove_vote_delegate,
-    set_approval_threshold_bps, set_approve_votes, set_approve_weight, set_campaign, set_has_voted,
-    set_min_votes_quorum, set_reject_votes, set_reject_weight, set_vote_delegate,
-    set_vote_snapshot_ledger, set_voter_balance_snapshot,
+    get_approve_votes, get_approve_weight, get_category_voting_threshold_bps, get_contribution,
+    get_donor_total_contributed, get_has_voted, get_min_votes_quorum, get_min_voting_balance,
+    get_reject_votes, get_reject_weight, get_vote_delegate, get_vote_snapshot_ledger,
+    increment_verified_campaign_count, remove_vote_delegate, set_approval_threshold_bps,
+    set_approve_votes, set_approve_weight, set_campaign, set_has_voted, set_min_votes_quorum,
+    set_reject_votes, set_reject_weight, set_vote_delegate, set_vote_snapshot_ledger,
+    set_voter_balance_snapshot,
 };
 use crate::{get_campaign_or_error, require_active_campaign, require_unverified_campaign};
 
@@ -38,8 +38,11 @@ pub(crate) fn effective_approval_threshold_bps(env: &Env, category: crate::types
 
 /// Calculates the approval percentage in basis points from vote counts.
 ///
-/// Returns `0` when there are no total votes to divide by.
+/// Kept as a count-based reporting helper; on-chain verification now uses the
+/// weighted tally via [`calculate_weighted_approval_bps`]. Returns `0` when
+/// there are no total votes to divide by.
 #[inline]
+#[allow(dead_code)]
 pub fn calculate_approval_bps(approve_votes: u32, total_votes: u32) -> u32 {
     if total_votes > 0 {
         ((approve_votes as u64)
@@ -51,30 +54,55 @@ pub fn calculate_approval_bps(approve_votes: u32, total_votes: u32) -> u32 {
     }
 }
 
-/// Computes a donor's dynamic voting weight from token balance plus
-/// cumulative historical contributions (#1054).
+/// Computes the approval share in basis points from weighted tallies.
+///
+/// Returns `0` when no weight has been counted; traps with `Overflow` only if
+/// the `approve_weight * 10_000` multiplication itself overflows.
+fn calculate_weighted_approval_bps(
+    approve_weight: i128,
+    total_weight: i128,
+) -> Result<i128, Error> {
+    let approve_weight = approve_weight.max(0);
+    let total_weight = total_weight.max(0);
+    if total_weight <= 0 {
+        return Ok(0);
+    }
+    approve_weight
+        .checked_mul(crate::BPS_DENOMINATOR as i128)
+        .and_then(|n| n.checked_div(total_weight))
+        .ok_or(Error::Overflow)
+}
+
+/// Computes a voter's weight from platform-token balance plus contribution
+/// history (#1054).
 ///
 /// Weight = `token_balance + history` (saturating, negatives clamped).
-/// Donors with no history keep exactly their token balance.
-///
-/// Note: consensus stays 1-address-1-vote (#469) to prevent flash-loan
-/// inflation; this weight is an informational ranking/signal exposed via
-/// `get_dynamic_voting_weight`, not a replacement for vote counts.
+/// Donors with no history keep exactly their token balance. The "history"
+/// component is the *net* (refund-adjusted) contribution total, so a full
+/// refund restores the pre-contribution weight.
 #[inline]
 pub fn calculate_dynamic_weight(token_balance: i128, history: i128) -> i128 {
     token_balance.max(0).saturating_add(history.max(0))
 }
 
+/// Returns the contribution-history component of a voter's weight (#1054).
+///
+/// `DonorTotalContributed` is the cumulative, refund-adjusted total across
+/// every campaign. `get_contribution` is the current (unrefunded) amount for
+/// this campaign; taking `max` of the two keeps pre-#1054 contributions
+/// visible while ensuring a full refund returns the history to zero.
+#[inline]
+pub fn voting_history(env: &Env, campaign_id: u32, voter: &Address) -> i128 {
+    get_contribution(env, campaign_id, voter).max(get_donor_total_contributed(env, voter))
+}
+
 /// Returns a voter's dynamic weight for a campaign (#1054).
 ///
-/// Combines current platform-token balance with the voter's lifetime
-/// contributions to that campaign plus their cumulative total across all
-/// campaigns (using `max` to avoid double-counting). Pure reader, never traps.
+/// The weight is `balance + voting_history`, computed from the platform token
+/// (never the campaign's own currency, #784). Pure reader, never traps.
 pub fn get_dynamic_voting_weight(env: &Env, campaign_id: u32, voter: &Address) -> i128 {
     let balance = crate::lifecycle::token_client(env).balance(voter);
-    let lifetime = get_lifetime_contribution(env, campaign_id, voter);
-    let donor_total = get_donor_total_contributed(env, voter);
-    calculate_dynamic_weight(balance, lifetime.max(donor_total))
+    calculate_dynamic_weight(balance, voting_history(env, campaign_id, voter))
 }
 
 /// Records the eligibility snapshot for `voter` immediately before their vote
@@ -82,9 +110,9 @@ pub fn get_dynamic_voting_weight(env: &Env, campaign_id: u32, voter: &Address) -
 ///
 /// The first vote pins the campaign's `VoteSnapshotLedger`; every voter's
 /// platform-token balance is then stored together with the ledger height it
-/// was observed at. Vote tallies remain unit-weight (1-address-1-vote), so the
-/// snapshot cannot inflate approval share, but it makes the eligibility state
-/// at voting time auditable and immutable for later balance transfers.
+/// was observed at. The weight counted for the vote is derived from this
+/// snapshotted balance, making the approval share auditable and immutable to
+/// later balance transfers (#967, #1054).
 fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i128) {
     let ledger = env.ledger().sequence();
     if get_vote_snapshot_ledger(env, campaign_id).is_none() {
@@ -100,11 +128,12 @@ fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i
 /// reject counters, and marks them as having voted. Authorization and event
 /// emission stay with the callers because they differ between the two paths.
 ///
-/// Voting uses a 1-address-1-vote model (#469): every eligible token holder
-/// gets exactly one vote regardless of balance, which prevents flash-loan
-/// inflation. `ApproveWeight`/`RejectWeight` mirror the vote counts (unit
-/// weight) so the legacy storage layout and the weight queries stay
-/// consistent; `verify_with_votes` only consults the counts.
+/// The address may vote at most once, but the vote is weighted: the weight is
+/// the voter's dynamic weight (`balance + net contribution history`, #1054)
+/// computed from the balance snapshotted at this ledger. Freezing the weight
+/// into the aggregate tally at vote time makes it immutable to later balance
+/// transfers (#967). Vote counts still advance by one so `min_votes_quorum`
+/// keeps measuring distinct participants.
 ///
 /// # Errors
 /// * `CampaignNotFound`, `CampaignNotActive`, `DeadlinePassed`,
@@ -113,9 +142,14 @@ fn record_vote_snapshot(env: &Env, campaign_id: u32, voter: &Address, balance: i
 /// * `NotTokenHolder` - `voter` holds no platform tokens or is below the minimum.
 /// * `AlreadyVoted` - `voter` has already voted on this campaign.
 /// * `Overflow` - a counter would overflow.
-fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> Result<(), Error> {
+///
+/// Returns the weight that was actually added to the tally, for the caller to
+/// report in its event payload.
+fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> Result<i128, Error> {
     let campaign = get_campaign_or_error(env, campaign_id)?;
-    if campaign.creator == *voter {
+    // The creator cannot influence verification either directly or through a
+    // delegated voter record; both entry points share this tally path.
+    if voter == &campaign.creator {
         return Err(Error::NotAuthorized);
     }
     if campaign.funds_withdrawn() {
@@ -150,13 +184,18 @@ fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> R
     // tally is mutated.
     record_vote_snapshot(env, campaign_id, voter, balance);
 
+    // Weight is derived from the same balance just snapshotted, so later
+    // transfers (including flash-loan repayment) cannot change what this vote
+    // counted. Eligibility above guarantees `balance > 0`, hence weight > 0.
+    let weight = calculate_dynamic_weight(balance, voting_history(env, campaign_id, voter));
+
     if approve {
         let new_count = get_approve_votes(env, campaign_id)
             .checked_add(1)
             .ok_or(Error::Overflow)?;
         set_approve_votes(env, campaign_id, new_count);
         let new_weight = get_approve_weight(env, campaign_id)
-            .checked_add(1)
+            .checked_add(weight)
             .ok_or(Error::Overflow)?;
         set_approve_weight(env, campaign_id, new_weight);
     } else {
@@ -165,14 +204,14 @@ fn record_vote(env: &Env, campaign_id: u32, voter: &Address, approve: bool) -> R
             .ok_or(Error::Overflow)?;
         set_reject_votes(env, campaign_id, new_count);
         let new_weight = get_reject_weight(env, campaign_id)
-            .checked_add(1)
+            .checked_add(weight)
             .ok_or(Error::Overflow)?;
         set_reject_weight(env, campaign_id, new_weight);
     }
 
     set_has_voted(env, campaign_id, voter);
     extend_ttl(env, campaign_id, voter);
-    Ok(())
+    Ok(weight)
 }
 
 /// Updates the community voting parameters.
@@ -199,12 +238,12 @@ pub fn set_params(
     Ok(())
 }
 
-/// Records a vote (approve or reject) from a token-holding voter.
+/// Records a weighted vote (approve or reject) from a token-holding voter.
 ///
-/// Voting uses a 1-address-1-vote model (#469): every eligible token holder
-/// gets exactly one vote, regardless of their token balance. This prevents
-/// flash-loan attacks where an attacker borrows a large balance, votes with
-/// inflated weight, and returns the tokens before verification.
+/// One address may vote at most once (#469), but the vote counts for the
+/// voter's dynamic weight (`balance + net contribution history`, #1054). The
+/// weight is snapshotted from the voter's balance at vote time (#967), so
+/// transferring or flash-loaning tokens afterwards cannot rewrite it.
 ///
 /// # Errors
 /// * `CampaignNotFound` - No campaign with the given ID.
@@ -216,14 +255,13 @@ pub fn set_params(
 pub fn cast_vote(env: &Env, campaign_id: u32, voter: Address, approve: bool) -> Result<(), Error> {
     voter.require_auth();
 
-    record_vote(env, campaign_id, &voter, approve)?;
+    let weight = record_vote(env, campaign_id, &voter, approve)?;
 
+    // Data shape documented in EVENT_PAYLOADS.md as (approve: bool, weight: i128).
+    // Report the weight actually added to the tally rather than a hard-coded 1.
     env.events().publish(
         ("campaign_vote_cast", campaign_id, voter),
-        // Data shape documented in EVENT_PAYLOADS.md as (approve: bool, weight: i128).
-        // Uses unit-weight voting: weight is always 1, representing 1-address-1-vote
-        // governance model that prevents flash-loan attacks (#469).
-        (approve, 1i128),
+        (approve, weight),
     );
 
     Ok(())
@@ -294,13 +332,19 @@ pub fn verify_with_votes(env: &Env, campaign_id: u32) -> Result<(), Error> {
         return Err(Error::VotingQuorumNotMet);
     }
 
-    // 1-address-1-vote (#469): threshold is computed from vote counts, not
-    // token balances, so flash-loaned tokens cannot inflate the approval
-    // percentage. calculate_approval_bps returns 0 when total_votes is 0;
-    // with a non-zero quorum the check above already guarantees total_votes > 0.
+    // The approval decision is stake-weighted (#1054): the weight tallies
+    // accumulated by `record_vote` decide the outcome, while `total_votes`
+    // above still enforces a minimum number of distinct participants. The
+    // per-vote weight was snapshotted at cast time (#967), so later transfers
+    // or flash-loan repayment cannot change it.
+    let approve_weight = get_approve_weight(env, campaign_id);
+    let reject_weight = get_reject_weight(env, campaign_id);
+    let total_weight = approve_weight
+        .checked_add(reject_weight)
+        .ok_or(Error::Overflow)?;
     let threshold = effective_approval_threshold_bps(env, campaign.category);
-    let approval_bps = calculate_approval_bps(approve_votes, total_votes);
-    if approval_bps < threshold {
+    let approval_bps = calculate_weighted_approval_bps(approve_weight, total_weight)?;
+    if approval_bps < threshold as i128 {
         return Err(Error::VotingThresholdNotMet);
     }
 
@@ -397,12 +441,13 @@ pub fn cast_delegated_vote(
     }
 
     // The delegator is the voter of record: eligibility, the one-vote rule and
-    // the tally all apply to them, exactly as for a direct vote.
-    record_vote(env, campaign_id, &delegator, approve)?;
+    // the tally all apply to them, exactly as for a direct vote. The returned
+    // weight is the one actually added to the tally.
+    let weight = record_vote(env, campaign_id, &delegator, approve)?;
 
     env.events().publish(
         ("campaign_delegated_vote_cast", campaign_id, delegate),
-        (delegator, approve),
+        (delegator, approve, weight),
     );
 
     Ok(())
