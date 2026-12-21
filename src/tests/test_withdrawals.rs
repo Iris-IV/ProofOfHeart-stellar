@@ -860,3 +860,61 @@ fn test_get_campaign_payout_marker_advances_across_milestone_claims() {
     assert_eq!(token.balance(&admin), 30);
     assert!(client.get_campaign(&campaign_id).funds_withdrawn());
 }
+
+
+/// Regression coverage for reserve release timing and accounting (#1669).
+#[test]
+fn test_withdraw_reserve_releases_only_after_vesting_and_updates_balances() {
+    let (env, admin, creator, contributor, _, token, token_admin, client) = setup_env();
+
+    client.set_vesting_params(&admin, &7, &2000);
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Reserve vesting schedule"),
+        String::from_str(&env, "Reserve must remain locked until its release timestamp"),
+        1000,
+        30,
+        Category::EducationalStartup,
+        false,
+        0,
+        0,
+    ));
+    client.verify_campaign(&campaign_id);
+
+    token_admin.mint(&contributor, &1000);
+    client.contribute(&campaign_id, &contributor, &1000);
+    advance_past_deadline(&env, &client, campaign_id);
+    client.withdraw_funds(&campaign_id);
+
+    let reserve = client
+        .get_campaign_reserve(&campaign_id)
+        .expect("withdraw_funds should create a reserve");
+    assert_eq!(reserve.amount, 194);
+    assert!(!reserve.released);
+    assert_eq!(token.balance(&creator), 776);
+    assert_eq!(token.balance(&admin), 30);
+    assert_eq!(token.balance(&client.address), reserve.amount);
+
+    // One second before the release time, the reserve must remain locked.
+    env.ledger()
+        .with_mut(|ledger| ledger.timestamp = reserve.release_timestamp - 1);
+    assert_eq!(
+        client.try_withdraw_reserve(&campaign_id),
+        Err(Ok(Error::ValidationFailed))
+    );
+    let locked_reserve = client.get_campaign_reserve(&campaign_id).unwrap();
+    assert_eq!(locked_reserve, reserve);
+    assert_eq!(token.balance(&creator), 776);
+    assert_eq!(token.balance(&client.address), 194);
+
+    // At the release timestamp, the creator receives the reserve exactly once.
+    env.ledger()
+        .with_mut(|ledger| ledger.timestamp = reserve.release_timestamp);
+    client.withdraw_reserve(&campaign_id);
+
+    let released_reserve = client.get_campaign_reserve(&campaign_id).unwrap();
+    assert!(released_reserve.released);
+    assert_eq!(released_reserve.amount, 194);
+    assert_eq!(token.balance(&creator), 970);
+    assert_eq!(token.balance(&client.address), 0);
+}
