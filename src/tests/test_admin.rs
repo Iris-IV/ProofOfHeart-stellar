@@ -1189,3 +1189,51 @@ fn test_get_campaign_optional_present_and_missing() {
     assert_eq!(campaign.title, String::from_str(&env, "Optional"));
     assert_eq!(campaign.creator, creator);
 }
+
+
+/// An empty emergency signer set must never allow an emergency pause (#1679).
+#[test]
+fn test_emergency_pause_without_configured_signers_is_not_authorized() {
+    let (env, _admin, _creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    let caller = Address::generate(&env);
+
+    assert!(client.get_emergency_pause_signers().is_empty());
+    assert!(!client.is_paused());
+
+    let result = client.try_emergency_pause(&caller);
+    assert_eq!(result, Err(Ok(Error::NotAuthorized)));
+    assert!(!client.is_paused());
+}
+
+/// The documented resume path is reachable once AutoPaused is latched (#1681).
+#[test]
+fn test_resume_campaign_clears_auto_pause_for_active_campaign() {
+    let (env, _admin, creator, _c1, _c2, _token, _token_admin, client) = setup_env();
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Auto-paused campaign"),
+        String::from_str(&env, "Resume should clear the auto-pause flag"),
+        1000,
+        30,
+        Category::EducationalStartup,
+        false,
+        0,
+        0,
+    ));
+    client.verify_campaign(&campaign_id);
+
+    // AutoPaused is currently a reserved latch with no production writer.
+    // Seed it directly to exercise the documented recovery entrypoint.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&storage::AdminKey::AutoPaused, &true);
+    });
+    assert!(client.is_paused());
+    assert!(client.get_campaign(&campaign_id).is_active());
+
+    client.resume_campaign(&campaign_id, &creator);
+
+    assert!(!client.is_paused());
+    assert!(client.get_campaign(&campaign_id).is_active());
+}
