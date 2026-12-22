@@ -409,8 +409,8 @@ mod tests {
             crate::storage::get_saved_campaigns(&env, &user)
         });
         assert_eq!(raw_saved.len(), MAX_BOOKMARKS_PER_WALLET);
-        assert!(!raw_saved.contains(&cancelled_id));
-        assert!(raw_saved.contains(&replacement_id));
+        assert!(!raw_saved.contains(cancelled_id));
+        assert!(raw_saved.contains(replacement_id));
     }
 
     #[test]
