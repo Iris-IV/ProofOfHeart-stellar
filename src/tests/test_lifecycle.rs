@@ -444,6 +444,9 @@ fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
     });
 
     client.contribute(&campaign_id, &contributor, &50);
+    env.as_contract(&client.address, || {
+        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
+    });
 
     env.ledger().with_mut(|l| {
         l.sequence_number += 200 * 17280;
