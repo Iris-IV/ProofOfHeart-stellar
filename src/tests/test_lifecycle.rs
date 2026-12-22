@@ -408,12 +408,15 @@ fn test_voting_keys_purged_after_cancel_with_prior_votes() {
 
 #[test]
 fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
-    let (env, _admin, creator, contributor, _, _token, token_admin, client) = setup_env();
+    let (env, _admin, creator, contributor, _, token, token_admin, client) = setup_env();
     env.ledger().with_mut(|l| {
-        l.min_persistent_entry_ttl = 5_000_000;
+        l.min_persistent_entry_ttl = 6_912_000;
         l.max_entry_ttl = 10_000_000;
     });
     env.as_contract(&client.address, || {
+        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
+    });
+    env.as_contract(&token.address, || {
         env.storage().instance().extend_ttl(6_912_000, 6_912_000);
     });
 
