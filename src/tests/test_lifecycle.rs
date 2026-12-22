@@ -449,8 +449,8 @@ fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
     });
 
     env.ledger().with_mut(|l| {
-        l.sequence_number += 200 * 17280;
-        l.timestamp += 200 * SECONDS_PER_DAY;
+        l.sequence_number += 90 * 17280;
+        l.timestamp += 90 * SECONDS_PER_DAY;
     });
 
     assert_eq!(client.get_personal_cap(&campaign_id, &contributor), 500);
