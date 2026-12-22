@@ -411,7 +411,11 @@ pub fn set_proof_of_impact(env: &Env, campaign_id: u32, proof: &crate::types::Pr
     if history.len() > MAX_PROOFS {
         history.remove(0);
     }
-    persistent_set!(env, CampaignKey::ProofOfImpactHistory(campaign_id), &history);
+    persistent_set!(
+        env,
+        CampaignKey::ProofOfImpactHistory(campaign_id),
+        &history
+    );
 }
 
 pub fn get_proof_of_impact_history(
@@ -1174,7 +1178,9 @@ pub fn sub_token_liability(env: &Env, token: &Address, amount: i128) {
     if amount <= 0 {
         return;
     }
-    let next = get_token_liability(env, token).saturating_sub(amount).max(0);
+    let next = get_token_liability(env, token)
+        .saturating_sub(amount)
+        .max(0);
     persistent_set!(env, ContributionKey::TokenLiability(token.clone()), &next);
 }
 

@@ -110,14 +110,24 @@ fn test_failed_campaign_refund_clears_top_contributor() {
     token_admin.mint(&contributor1, &2_000);
     token_admin.mint(&contributor2, &2_000);
 
-    let campaign_id = make_campaign(&env, &client, &creator, "Failed Refund Clears Leader", 1_000);
+    let campaign_id = make_campaign(
+        &env,
+        &client,
+        &creator,
+        "Failed Refund Clears Leader",
+        1_000,
+    );
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &400);
     client.contribute(&campaign_id, &contributor2, &100);
-    assert_eq!(stored_top_contributor(&env, &client, campaign_id), Some(contributor1.clone()));
+    assert_eq!(
+        stored_top_contributor(&env, &client, campaign_id),
+        Some(contributor1.clone())
+    );
 
     let deadline = client.get_campaign(&campaign_id).deadline;
-    env.ledger().with_mut(|ledger| ledger.timestamp = deadline + 1);
+    env.ledger()
+        .with_mut(|ledger| ledger.timestamp = deadline + 1);
     client.claim_refund(&campaign_id, &contributor1);
 
     assert_eq!(client.get_contribution(&campaign_id, &contributor1), 0);

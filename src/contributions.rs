@@ -506,7 +506,6 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     // campaigns' balances.
     if crate::milestones::has_claimed_milestone(env, campaign_id) {
         return Err(Error::ValidationFailed);
-        return Err(Error::NoFundsToWithdraw);
     }
 
     let amount = get_contribution(env, campaign_id, &contributor);

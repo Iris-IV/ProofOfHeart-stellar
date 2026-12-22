@@ -393,7 +393,10 @@ mod tests {
 
         let cancelled_id = 1;
         client.cancel_campaign(&cancelled_id);
-        assert_eq!(client.get_saved_campaigns_count(&user), MAX_BOOKMARKS_PER_WALLET - 1);
+        assert_eq!(
+            client.get_saved_campaigns_count(&user),
+            MAX_BOOKMARKS_PER_WALLET - 1
+        );
 
         let replacement_id = MAX_BOOKMARKS_PER_WALLET + 1;
         client.save_campaign(&user, &replacement_id);

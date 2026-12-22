@@ -129,8 +129,9 @@ use crate::errors::Error;
 use crate::lifecycle::{get_campaign_or_error, require_not_paused};
 use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_milestones,
-    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
-    set_campaign_milestones, set_milestone_claimed, set_total_raised_global, sub_token_liability,
+    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed,
+    set_campaign, set_campaign_milestones, set_milestone_claimed, set_total_raised_global,
+    sub_token_liability,
 };
 use crate::types::Milestone;
 

@@ -135,7 +135,7 @@ fn test_anomaly_rejects_burst() {
         creator.clone(),
         String::from_str(&env, "Burst Test"),
         String::from_str(&env, "Testing burst"),
-        3000, // Keep the campaign below its goal while testing the burst guard
+        3000,  // Keep the campaign below its goal while testing the burst guard
         2_000, // Low enough that a 1_100 contribution crosses the 50% burst-check line
         30,
         Category::Educator,

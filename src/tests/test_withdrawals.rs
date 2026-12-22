@@ -861,7 +861,6 @@ fn test_get_campaign_payout_marker_advances_across_milestone_claims() {
     assert!(client.get_campaign(&campaign_id).funds_withdrawn());
 }
 
-
 /// Regression coverage for reserve release timing and accounting (#1669).
 #[test]
 fn test_withdraw_reserve_releases_only_after_vesting_and_updates_balances() {
@@ -871,7 +870,10 @@ fn test_withdraw_reserve_releases_only_after_vesting_and_updates_balances() {
     let campaign_id = client.create_campaign(&make_params(
         creator.clone(),
         String::from_str(&env, "Reserve vesting schedule"),
-        String::from_str(&env, "Reserve must remain locked until its release timestamp"),
+        String::from_str(
+            &env,
+            "Reserve must remain locked until its release timestamp",
+        ),
         1000,
         30,
         Category::EducationalStartup,
