@@ -592,6 +592,8 @@ mod tests {
             crate::storage::set_campaign(&env, id, &campaign);
         });
 
+        let deadline = client.get_campaign(&id).deadline;
+        env.ledger().with_mut(|l| l.timestamp = deadline + 1);
         client.verify_milestone(&admin, &id, &1);
         client.claim_milestone(&id, &1);
         client.verify_milestone(&admin, &id, &2);

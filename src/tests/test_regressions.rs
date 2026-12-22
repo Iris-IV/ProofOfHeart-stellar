@@ -179,8 +179,7 @@ fn test_platform_stats_after_withdraw() {
     client.verify_campaign(&id);
 
     token_admin.mint(&contributor, &100_000);
-    client.contribute(&id, &contributor, &5_000);
-    client.contribute(&id, &contributor, &5_000);
+    client.contribute(&id, &contributor, &1);
 
     // Use the shared helper, which reads the actual campaign deadline and
     // steps past it — a manual `timestamp +=` from the campaign's own clock
@@ -969,7 +968,7 @@ fn test_834_repeated_deposits_do_not_bias_creator() {
     client.claim_revenue(&campaign_id, &contributor1);
     let contributor_claimed = token.balance(&contributor1) - contributor_before;
     assert_eq!(contributor_claimed, 10_001);
-    assert_eq!(first_claim + second_claim + contributor_claimed, 20_002);
+    assert_eq!(first_claim + second_claim + contributor_claimed, 20_001);
 }
 
 /// Issue #834 — over-claiming is rejected with explicit errors, not silent

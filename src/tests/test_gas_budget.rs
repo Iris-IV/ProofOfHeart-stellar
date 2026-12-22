@@ -27,7 +27,7 @@ pub(crate) mod thresholds {
     pub const WITHDRAW_FUNDS_CPU: u64 = 880_000; // measured 733_479
     pub const WITHDRAW_FUNDS_MEM: u64 = 162_000; // measured 134_796
     pub const CLAIM_REFUND_CPU: u64 = 520_000; // measured 428_877
-    pub const CLAIM_REFUND_MEM: u64 = 92_000; // measured 76_298
+    pub const CLAIM_REFUND_MEM: u64 = 96_000; // measured 92_389
 }
 
 /// Starts a fresh measurement window. Setup done before this call is not

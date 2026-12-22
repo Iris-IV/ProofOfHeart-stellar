@@ -322,14 +322,14 @@ fn test_multiple_contributions_before_deadline_all_accepted() {
     client.contribute(&id, &contributor1, &500);
     assert_eq!(client.get_contribution(&id, &contributor1), 500);
 
-    // Second contribution at the deadline boundary
+    // Second contribution at the deadline boundary (500 + 400 <= 1000 funding goal)
     env.ledger().with_mut(|l| l.timestamp = deadline);
-    client.contribute(&id, &contributor2, &700);
-    assert_eq!(client.get_contribution(&id, &contributor2), 700);
+    client.contribute(&id, &contributor2, &400);
+    assert_eq!(client.get_contribution(&id, &contributor2), 400);
 
     // Both contributions should be registered
     assert_eq!(client.get_contribution(&id, &contributor1), 500);
-    assert_eq!(client.get_contribution(&id, &contributor2), 700);
+    assert_eq!(client.get_contribution(&id, &contributor2), 400);
 }
 
 /// Verification freeze persists across deadline extensions.

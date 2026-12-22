@@ -476,7 +476,7 @@ const MIGRATION_STEPS: &[MigrationStep] = &[
     },
 ];
 
-pub(crate) fn migrate_with_steps(
+fn migrate_with_steps_impl(
     env: &Env,
     _admin: Address,
     expected_old_version: u32,
@@ -510,7 +510,7 @@ pub(crate) fn migrate_with_steps(
 
 pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
     ensure_admin!(env, &admin);
-    migrate_with_steps(
+    migrate_with_steps_impl(
         env,
         admin,
         expected_old_version,
@@ -760,6 +760,17 @@ pub(crate) fn resume_campaign(env: &Env, campaign_id: u32, caller: Address) -> R
         .publish(("campaign_resumed", campaign_id, caller), ());
 
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn migrate_with_steps(
+    env: &Env,
+    admin: Address,
+    expected_old_version: u32,
+    target_version: u32,
+    steps: &[MigrationStep],
+) -> Result<(), Error> {
+    migrate_with_steps_impl(env, admin, expected_old_version, target_version, steps)
 }
 
 #[cfg(test)]

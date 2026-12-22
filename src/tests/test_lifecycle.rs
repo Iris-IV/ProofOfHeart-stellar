@@ -274,10 +274,10 @@ fn test_admin_verification_refreshes_campaign_ttl() {
         l.max_entry_ttl = 10_000_000;
     });
     env.as_contract(&client.address, || {
-        env.storage().instance().extend_ttl(0, 6_912_000);
+        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
         env.storage().persistent().extend_ttl(
             &crate::CampaignKey::Campaign(campaign_id),
-            0,
+            6_912_000,
             6_912_000,
         );
     });
@@ -436,10 +436,10 @@ fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
         l.max_entry_ttl = 10_000_000;
     });
     env.as_contract(&client.address, || {
-        env.storage().instance().extend_ttl(0, 6_912_000);
+        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
         env.storage().persistent().extend_ttl(
             &crate::CampaignKey::Campaign(campaign_id),
-            0,
+            6_912_000,
             6_912_000,
         );
     });
