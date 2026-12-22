@@ -11,7 +11,7 @@ CLIPPY_FLAGS ?= -D warnings
 # contracts by 10–30% and lowers gas by removing dead code paths.
 # Set WASM_OPT= to disable, or point it at a custom binary.
 WASM_OPT ?= wasm-opt
-WASM_OPT_FLAGS ?= -Oz --strip-dwarf --strip-debug
+WASM_OPT_FLAGS ?= -Oz --strip-dwarf --strip-debug --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int
 
 # Explicit release-profile environment variables. These mirror
 # [profile.release] in Cargo.toml and guarantee optimal codegen settings

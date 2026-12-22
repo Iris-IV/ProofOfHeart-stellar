@@ -576,7 +576,10 @@ fn test_cancel_campaign_transfer_emits_creator() {
     let topics = cancel_event.1;
     assert_eq!(topics.len(), 3);
     let topic_str = String::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
-    assert_eq!(topic_str, String::from_str(&env, "campaign_transfer_cancelled"));
+    assert_eq!(
+        topic_str,
+        String::from_str(&env, "campaign_transfer_cancelled")
+    );
 
     // Verify the creator is included in the event topics
     let creator_in_topics = topics.get(2);
@@ -881,7 +884,11 @@ fn test_update_campaign_emits_event_when_only_title_changes() {
     ));
 
     let new_title = String::from_str(&env, "New Title");
-    client.update_campaign(&campaign_id, &new_title, &String::from_str(&env, "Stable Description"));
+    client.update_campaign(
+        &campaign_id,
+        &new_title,
+        &String::from_str(&env, "Stable Description"),
+    );
 
     let events = env.events().all();
     let last_event = events.last().unwrap();
@@ -994,11 +1001,8 @@ fn test_update_campaign_rejects_title_too_long() {
     ));
 
     let long_title = String::from_str(&env, &"A".repeat(101));
-    let res = client.try_update_campaign(
-        &campaign_id,
-        &long_title,
-        &String::from_str(&env, "Desc"),
-    );
+    let res =
+        client.try_update_campaign(&campaign_id, &long_title, &String::from_str(&env, "Desc"));
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
@@ -1019,11 +1023,8 @@ fn test_update_campaign_rejects_description_too_long() {
     ));
 
     let long_desc = String::from_str(&env, &"B".repeat(1001));
-    let res = client.try_update_campaign(
-        &campaign_id,
-        &String::from_str(&env, "Title"),
-        &long_desc,
-    );
+    let res =
+        client.try_update_campaign(&campaign_id, &String::from_str(&env, "Title"), &long_desc);
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
