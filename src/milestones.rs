@@ -574,7 +574,7 @@ mod tests {
             creator.clone(),
             String::from_str(&env, "C"),
             String::from_str(&env, "D"),
-            500,
+            800,
             30,
             Category::Learner,
             false,
@@ -584,16 +584,16 @@ mod tests {
         client.verify_campaign(&id);
         client.set_milestones(&id, &make_milestones(&env));
         token_admin.mint(&c1, &2000);
-        client.contribute(&id, &c1, &1000);
+        client.contribute(&id, &c1, &800);
+        token_admin.mint(&client.address, &200);
 
         env.as_contract(&client.address, || {
             let mut campaign = crate::storage::get_campaign(&env, id).unwrap();
+            campaign.amount_raised = 1000;
             campaign.effective_amount_raised = 800;
             crate::storage::set_campaign(&env, id, &campaign);
         });
 
-        let deadline = client.get_campaign(&id).deadline;
-        env.ledger().with_mut(|l| l.timestamp = deadline + 1);
         client.verify_milestone(&admin, &id, &1);
         client.claim_milestone(&id, &1);
         client.verify_milestone(&admin, &id, &2);

@@ -282,8 +282,8 @@ fn test_admin_verification_refreshes_campaign_ttl() {
         );
     });
     env.ledger().with_mut(|l| {
-        l.sequence_number += 390 * 17280;
-        l.timestamp += 390 * SECONDS_PER_DAY;
+        l.sequence_number += 395 * 17280;
+        l.timestamp += 395 * SECONDS_PER_DAY;
     });
 
     client.verify_campaign(&campaign_id);
@@ -409,6 +409,13 @@ fn test_voting_keys_purged_after_cancel_with_prior_votes() {
 #[test]
 fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
     let (env, _admin, creator, contributor, _, _token, token_admin, client) = setup_env();
+    env.ledger().with_mut(|l| {
+        l.min_persistent_entry_ttl = 5_000_000;
+        l.max_entry_ttl = 10_000_000;
+    });
+    env.as_contract(&client.address, || {
+        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
+    });
 
     token_admin.mint(&contributor, &10_000);
 
@@ -428,21 +435,6 @@ fn test_contributor_cap_ttl_is_extended_while_campaign_stays_active() {
     client.set_personal_cap(&campaign_id, &contributor, &500);
     client.contribute(&campaign_id, &contributor, &100);
 
-    // Advance via `with_mut` so we don't tear up the default TTL window; raise
-    // min_persistent_entry_ttl so the mid-test `contribute` can refresh the
-    // cap/lifetime entries past the next 200-day jump.
-    env.ledger().with_mut(|l| {
-        l.min_persistent_entry_ttl = 5_000_000;
-        l.max_entry_ttl = 10_000_000;
-    });
-    env.as_contract(&client.address, || {
-        env.storage().instance().extend_ttl(6_912_000, 6_912_000);
-        env.storage().persistent().extend_ttl(
-            &crate::CampaignKey::Campaign(campaign_id),
-            6_912_000,
-            6_912_000,
-        );
-    });
     env.ledger().with_mut(|l| {
         l.sequence_number += 300 * 17280;
         l.timestamp += 300 * SECONDS_PER_DAY;

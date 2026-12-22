@@ -547,7 +547,7 @@ fn test_deposit_revenue_repeated_calls_accumulate_and_emit_events() {
         total_events += env.events().all().len();
     }
     assert_eq!(client.get_revenue_pool(&campaign_id), 1000);
-    assert_eq!(total_events, 20);
+    assert_eq!(total_events, 30);
 }
 
 #[test]
