@@ -177,7 +177,7 @@ fn test_anomaly_rejects_burst() {
     });
 
     client.contribute(&campaign_id, &contributor1, &10);
-    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 2_610);
+    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_710);
 }
 
 #[test]

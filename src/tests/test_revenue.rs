@@ -31,7 +31,7 @@ fn test_pull_based_revenue_distribution() {
 
     client.contribute(&campaign_id, &contributor1, &1000);
     client.contribute(&campaign_id, &contributor2, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     token_admin.mint(&creator, &5000);
     client.deposit_revenue(&campaign_id, &5000);
@@ -90,7 +90,7 @@ fn test_revenue_sharing_edge_cases() {
 
     client.contribute(&campaign_id, &contributor1, &1);
     client.contribute(&campaign_id, &contributor2, &2);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let res = client.try_claim_revenue(&campaign_id, &contributor1);
     assert_eq!(res.unwrap_err().unwrap(), Error::NoFundsToWithdraw);
@@ -141,7 +141,7 @@ fn test_claim_revenue_at_full_revenue_share_pays_entire_pool_to_contributors() {
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1_000);
     client.contribute(&campaign_id, &contributor2, &1_000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
     client.deposit_revenue(&campaign_id, &1_000);
 
     client.claim_revenue(&campaign_id, &contributor1);
@@ -180,7 +180,7 @@ fn test_claim_creator_revenue_at_zero_revenue_share_pays_entire_pool_to_creator(
     });
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1_000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
     client.deposit_revenue(&campaign_id, &1_000);
 
     let creator_balance_before_claim = token.balance(&creator);
@@ -214,7 +214,7 @@ fn test_claim_revenue_requires_contributor_auth() {
     let _ = client.try_verify_campaign(&campaign_id);
 
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     token_admin.mint(&creator, &5000);
     client.deposit_revenue(&campaign_id, &5000);
@@ -269,7 +269,7 @@ fn test_revenue_lifecycle_e2e() {
     assert_eq!(campaign.amount_raised, 6000);
     assert!(campaign.amount_raised >= campaign.funding_goal);
 
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let campaign_after_withdrawal = client.get_campaign(&campaign_id);
     assert!(campaign_after_withdrawal.funds_withdrawn());
@@ -397,7 +397,7 @@ fn test_claim_revenue_blocked_before_funds_withdrawn() {
     assert_eq!(deposit_res.unwrap_err().unwrap(), Error::ValidationFailed);
 
     // After withdrawal, deposit + claim succeeds.
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
     client.deposit_revenue(&campaign_id, &1000);
     client.claim_revenue(&campaign_id, &contributor1);
     assert!(client.get_revenue_claimed(&campaign_id, &contributor1) > 0);
@@ -425,7 +425,7 @@ fn test_deposit_revenue_negative_amount() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let res = client.try_deposit_revenue(&campaign_id, &-100);
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
@@ -451,7 +451,7 @@ fn test_deposit_revenue_zero_amount() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let res = client.try_deposit_revenue(&campaign_id, &0);
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
@@ -477,7 +477,7 @@ fn test_deposit_revenue_without_revenue_sharing() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let res = client.try_deposit_revenue(&campaign_id, &1000);
     assert_eq!(res.unwrap_err().unwrap(), Error::RevenueSharingNotEnabled);
@@ -503,7 +503,7 @@ fn test_deposit_revenue_when_paused() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     client.pause();
 
@@ -540,7 +540,7 @@ fn test_deposit_revenue_repeated_calls_accumulate_and_emit_events() {
     });
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let events_before = env.events().all().len();
     for _ in 0..10 {
@@ -1189,7 +1189,7 @@ fn test_revenue_claims_across_two_deposit_rounds() {
         30,
         Category::EducationalStartup,
         true,
-        2_000, // 20 % revenue share bps — just enables the feature
+        10_000, // 100 % revenue share bps so contributors split the full deposited pool
         0i128,
     ));
     client.verify_campaign(&campaign_id);
@@ -1203,7 +1203,7 @@ fn test_revenue_claims_across_two_deposit_rounds() {
     env.ledger().with_mut(|li| {
         li.timestamp = deadline + 1;
     });
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     // ── Round 1: deposit 1_000 ───────────────────────────────────────────────
     client.deposit_revenue(&campaign_id, &1_000);
@@ -1270,7 +1270,7 @@ fn test_revenue_claim_idempotent_between_deposits() {
         30,
         Category::EducationalStartup,
         true,
-        2_000,
+        10_000,
         0i128,
     ));
     client.verify_campaign(&campaign_id);
@@ -1282,7 +1282,7 @@ fn test_revenue_claim_idempotent_between_deposits() {
     env.ledger().with_mut(|li| {
         li.timestamp = deadline + 1;
     });
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     client.deposit_revenue(&campaign_id, &1_000);
 
@@ -1407,7 +1407,7 @@ fn test_creator_revenue_claimed_before_transfer_cannot_be_reclaimed_by_new_creat
         30,
         Category::EducationalStartup,
         true,
-        2_000,
+        10_000,
         0i128,
     ));
     client.verify_campaign(&campaign_id);

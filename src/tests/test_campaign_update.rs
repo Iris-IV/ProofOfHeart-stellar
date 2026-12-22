@@ -166,7 +166,6 @@ fn test_update_campaign_description_success() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
 
     let new_desc = String::from_str(&env, "Updated description with more detail");
     assert!(client
@@ -193,7 +192,6 @@ fn test_update_campaign_description_rejects_cancelled() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
     client.cancel_campaign(&campaign_id);
 
     let res =
@@ -244,7 +242,6 @@ fn test_campaign_ownership_transfer_flow() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
 
     client.initiate_campaign_transfer(&campaign_id, &new_creator);
     let campaign = client.get_campaign(&campaign_id);
@@ -367,7 +364,7 @@ fn test_campaign_transfer_rejected_for_terminal_campaigns() {
     ));
     client.verify_campaign(&withdrawn_campaign_id);
     client.contribute(&withdrawn_campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&withdrawn_campaign_id);
+    withdraw_after_deadline(&env, &client, withdrawn_campaign_id);
 
     let res = client.try_initiate_campaign_transfer(&withdrawn_campaign_id, &contributor1);
     assert_eq!(res.unwrap_err().unwrap(), Error::CampaignNotActive);
@@ -393,6 +390,7 @@ fn test_initiate_campaign_transfer_emits_expiry() {
 
     let before = env.ledger().timestamp();
     client.initiate_campaign_transfer(&campaign_id, &contributor1);
+    let events = env.events().all();
 
     let campaign = client.get_campaign(&campaign_id);
     assert_eq!(
@@ -400,7 +398,6 @@ fn test_initiate_campaign_transfer_emits_expiry() {
         before + crate::TRANSFER_EXPIRY_SECS
     );
 
-    let events = env.events().all();
     let last_event = events.last().unwrap();
     // Event payload: (new_creator, expiry)
     let payload: (Address, u64) = soroban_sdk::FromVal::from_val(&env, &last_event.2);
@@ -633,7 +630,7 @@ fn test_cancel_campaign_after_withdrawal_is_terminal() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let campaign = client.get_campaign(&campaign_id);
     assert!(campaign.funds_withdrawn());
@@ -663,10 +660,14 @@ fn test_update_description_after_contribution() {
     client.contribute(&campaign_id, &contributor1, &500);
 
     let new_desc = String::from_str(&env, "New Description After Contribution");
-    client.update_campaign_description(&campaign_id, &new_desc);
+    let res = client.try_update_campaign_description(&campaign_id, &new_desc);
+    assert_eq!(res.unwrap_err().unwrap(), Error::CampaignAlreadyVerified);
 
     let campaign = client.get_campaign(&campaign_id);
-    assert_eq!(campaign.description, new_desc);
+    assert_eq!(
+        campaign.description,
+        String::from_str(&env, "Old Description")
+    );
 }
 
 #[test]

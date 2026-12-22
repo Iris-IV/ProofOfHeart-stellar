@@ -268,6 +268,7 @@ fn test_update_campaign_still_rejects_edits_after_verification() {
 fn test_contribution_at_exact_deadline_is_accepted() {
     let (env, _admin, creator, contributor1, _, _token, token_admin, client) = setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &1000);
 
     let campaign_before = client.get_campaign(&id);
@@ -287,6 +288,7 @@ fn test_contribution_at_exact_deadline_is_accepted() {
 fn test_contribution_after_deadline_is_rejected() {
     let (env, _admin, creator, contributor1, _, _token, token_admin, client) = setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &1000);
 
     let campaign_before = client.get_campaign(&id);
@@ -308,6 +310,7 @@ fn test_multiple_contributions_before_deadline_all_accepted() {
     let (env, _admin, creator, contributor1, contributor2, _token, token_admin, client) =
         setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &2000);
     token_admin.mint(&contributor2, &2000);
 

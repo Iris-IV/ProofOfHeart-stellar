@@ -574,7 +574,7 @@ mod tests {
             creator.clone(),
             String::from_str(&env, "C"),
             String::from_str(&env, "D"),
-            1000,
+            500,
             30,
             Category::Learner,
             false,

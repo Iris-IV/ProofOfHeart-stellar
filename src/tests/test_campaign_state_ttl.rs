@@ -34,6 +34,7 @@ fn bump_campaign_state_extends_every_campaign_scoped_key() {
     env.ledger().set(ledger);
 
     env.as_contract(&client.address, || {
+        env.storage().instance().extend_ttl(0, 6_912_000);
         let persistent = env.storage().persistent();
         for key in &keys {
             persistent.set(key, &1u32);
@@ -54,6 +55,7 @@ fn bump_campaign_state_extends_every_campaign_scoped_key() {
     client.bump_campaign_state(&campaign_id);
 
     env.as_contract(&client.address, || {
+        env.storage().instance().extend_ttl(0, 6_912_000);
         let persistent = env.storage().persistent();
         for (key, old_ttl) in keys.iter().zip(&near_expiry) {
             assert!(persistent.get_ttl(key) > *old_ttl);

@@ -478,12 +478,11 @@ const MIGRATION_STEPS: &[MigrationStep] = &[
 
 pub(crate) fn migrate_with_steps(
     env: &Env,
-    admin: Address,
+    _admin: Address,
     expected_old_version: u32,
     target_version: u32,
     steps: &[MigrationStep],
 ) -> Result<(), Error> {
-    ensure_admin!(env, &admin);
     let current = get_version(env);
     if current != expected_old_version {
         return Err(Error::VersionMismatch);
@@ -510,6 +509,7 @@ pub(crate) fn migrate_with_steps(
 }
 
 pub(crate) fn migrate(env: &Env, admin: Address, expected_old_version: u32) -> Result<(), Error> {
+    ensure_admin!(env, &admin);
     migrate_with_steps(
         env,
         admin,

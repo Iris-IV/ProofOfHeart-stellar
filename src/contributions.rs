@@ -517,6 +517,12 @@ pub(crate) fn claim_refund(env: &Env, campaign_id: u32, contributor: Address) ->
     remove_contribution(env, campaign_id, &contributor);
     remove_revenue_claimed(env, campaign_id, &contributor);
     remove_personal_cap(env, campaign_id, &contributor);
+    crate::storage::sub_donor_total_contributed(env, &contributor, amount);
+    if !campaign.is_cancelled()
+        && get_top_contributor(env, campaign_id).as_ref() == Some(&contributor)
+    {
+        crate::storage::remove_top_contributor(env, campaign_id);
+    }
 
     decrement_contributor_count(env, campaign_id)?;
 

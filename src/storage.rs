@@ -698,6 +698,16 @@ pub fn add_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
     );
 }
 
+/// Subtracts `amount` from a donor's cumulative total (clamped at zero).
+pub fn sub_donor_total_contributed(env: &Env, donor: &Address, amount: i128) {
+    let total = get_donor_total_contributed(env, donor);
+    persistent_set!(
+        env,
+        ContributionKey::DonorTotalContributed(donor.clone()),
+        &total.saturating_sub(amount).max(0)
+    );
+}
+
 // ── Cancellation penalty (#1052) ────────────────────────────────────────────
 
 /// Returns the voluntary-cancellation penalty in basis points (default 0).

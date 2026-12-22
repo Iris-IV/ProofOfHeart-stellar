@@ -121,7 +121,8 @@ fn cancel_with_penalty_charges_creator_to_admin() {
     client.set_cancellation_penalty_bps(&admin, &100); // 1%
     let admin_before = token.balance(&admin);
     client.cancel_campaign(&id);
-    // penalty = 1% of 2000 = 20 from creator to admin.
+    // penalty = 1% of 2000 = 20 recorded as debt and settled from creator to admin (#1495).
+    assert_eq!(client.settle_penalty_debt(&creator, &token.address), 20);
     assert_eq!(token.balance(&admin), admin_before + 20);
     client.claim_refund(&id, &c1);
     assert_eq!(token.balance(&c1), 5_000);

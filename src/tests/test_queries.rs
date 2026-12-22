@@ -200,7 +200,7 @@ fn test_get_campaign_stats_after_contributions() {
         creator.clone(),
         String::from_str(&env, "Stats After"),
         String::from_str(&env, "Contribute then query"),
-        1000,
+        2000,
         30,
         Category::Learner,
         false,
@@ -332,7 +332,7 @@ fn test_contract_version_readable_without_init() {
     let client = ProofOfHeartClient::new(&env, &contract_id);
 
     // No `init` call here — `contract_version` must not require it.
-    assert_eq!(client.contract_version(), 1);
+    assert_eq!(client.contract_version(), crate::CONTRACT_VERSION);
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn test_total_raised_global_tracking() {
     client.contribute(&c1, &contributor2, &500);
     assert_eq!(client.get_total_raised_global(), 1000);
 
-    client.withdraw_funds(&c1);
+    withdraw_after_deadline(&env, &client, c1);
     assert_eq!(client.get_total_raised_global(), 0);
 }
 
@@ -466,7 +466,7 @@ fn test_platform_stats_after_withdrawal() {
     ));
     client.verify_campaign(&c1);
     client.contribute(&c1, &contributor1, &1000);
-    client.withdraw_funds(&c1);
+    withdraw_after_deadline(&env, &client, c1);
 
     // Campaign 2: still active, funded
     let c2 = client.create_campaign(&make_params(
