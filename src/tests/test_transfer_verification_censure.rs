@@ -319,6 +319,32 @@ fn test_uncensure_comment_restores_and_records() {
     assert_eq!(client.get_censured_comment_count(&campaign_id), 0);
 }
 
+/// Repeating an uncensure after a real censure has already been lifted must
+/// not decrement the campaign count below zero. A subsequent censure must
+/// increment it from zero normally.
+#[test]
+fn test_double_uncensure_does_not_underflow_censure_count() {
+    let (env, _admin, creator, _, _, _, _, client) = setup_env();
+    let campaign_id = make_campaign(&env, &creator, &client, 0);
+    let first = hash(&env, 0x15);
+    let second = hash(&env, 0x16);
+
+    client.censure_comment(&campaign_id, &first, &String::from_str(&env, "Spam"));
+    assert_eq!(client.get_censured_comment_count(&campaign_id), 1);
+
+    client.uncensure_comment(&campaign_id, &first);
+    assert_eq!(client.get_censured_comment_count(&campaign_id), 0);
+    assert!(!client.is_comment_censured(&campaign_id, &first));
+    assert!(client.get_comment_censure(&campaign_id, &first).is_none());
+
+    client.uncensure_comment(&campaign_id, &first);
+    assert_eq!(client.get_censured_comment_count(&campaign_id), 0);
+
+    client.censure_comment(&campaign_id, &second, &String::from_str(&env, "Abuse"));
+    assert_eq!(client.get_censured_comment_count(&campaign_id), 1);
+    assert!(client.is_comment_censured(&campaign_id, &second));
+}
+
 /// Lifting a censure that was never applied is a no-op rather than an
 /// underflow of the per-campaign counter.
 #[test]

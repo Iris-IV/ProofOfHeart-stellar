@@ -142,18 +142,29 @@ fn test_expired_campaign_cannot_be_extended() {
 /// A tighter category cap binds before the absolute one.
 #[test]
 fn test_category_duration_cap_bounds_extensions() {
-    let (env, admin, creator, _, _, _, _, client) = setup_env();
+    let (env, admin, creator, _, _, token, _, client) = setup_env();
 
     client.set_category_duration_cap(&admin, &Category::Educator, &40);
     let id = campaign(&env, &creator, &client, 30);
+    let initial = client.get_campaign(&id);
+    let initial_balance = token.balance(&client.address);
+    assert!(!initial.deadline_extended);
+    assert_eq!(initial_balance, 0);
 
     // 30 + 20 = 50 days total, past the 40-day category cap.
     let res = client.try_extend_campaign_deadline(&id, &20);
     assert_eq!(res.unwrap_err().unwrap(), Error::InvalidDuration);
+    let rejected = client.get_campaign(&id);
+    assert_eq!(rejected.deadline, initial.deadline);
+    assert!(!rejected.deadline_extended);
+    assert_eq!(token.balance(&client.address), initial_balance);
 
-    // 30 + 10 = 40 fits exactly.
+    // 30 + 10 = 40 fits exactly and changes only the deadline state.
     client.extend_campaign_deadline(&id, &10);
-    assert!(client.get_campaign(&id).deadline_extended);
+    let extended = client.get_campaign(&id);
+    assert_eq!(extended.deadline, initial.deadline + 10 * crate::SECONDS_PER_DAY);
+    assert!(extended.deadline_extended);
+    assert_eq!(token.balance(&client.address), initial_balance);
 }
 
 // ── #789 + freeze policy: description edits on verified campaigns are rejected ──────────
