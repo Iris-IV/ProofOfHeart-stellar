@@ -991,8 +991,11 @@ impl ProofOfHeart {
         admin::cancel_admin_transfer(&env, admin)
     }
 
-    /// Legacy alias for `initiate_admin_transfer` using the stored admin. Starts
-    /// a two-step transfer; `new_admin` must still call `accept_admin_transfer`.
+    /// Deprecated legacy alias for `initiate_admin_transfer` using the stored
+    /// admin. Starts a two-step transfer; `new_admin` must still call
+    /// `accept_admin_transfer`. Use `initiate_admin_transfer` instead. This
+    /// compatibility entrypoint will be removed in the next breaking release.
+    #[deprecated(note = "use initiate_admin_transfer; removed in the next breaking release")]
     pub fn update_admin(env: Env, new_admin: Address) -> Result<(), Error> {
         let admin = get_admin(&env);
         admin::initiate_admin_transfer(&env, admin, new_admin)
