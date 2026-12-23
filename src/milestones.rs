@@ -129,8 +129,9 @@ use crate::errors::Error;
 use crate::lifecycle::{get_campaign_or_error, require_not_paused};
 use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_milestones,
-    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed, set_campaign,
-    set_campaign_milestones, set_milestone_claimed, set_total_raised_global, sub_token_liability,
+    get_campaign_token, get_platform_fee, get_total_raised_global, is_milestone_claimed,
+    set_campaign, set_campaign_milestones, set_milestone_claimed, set_total_raised_global,
+    sub_token_liability,
 };
 use crate::types::Milestone;
 
@@ -573,7 +574,7 @@ mod tests {
             creator.clone(),
             String::from_str(&env, "C"),
             String::from_str(&env, "D"),
-            1000,
+            800,
             30,
             Category::Learner,
             false,
@@ -583,10 +584,12 @@ mod tests {
         client.verify_campaign(&id);
         client.set_milestones(&id, &make_milestones(&env));
         token_admin.mint(&c1, &2000);
-        client.contribute(&id, &c1, &1000);
+        client.contribute(&id, &c1, &800);
+        token_admin.mint(&client.address, &200);
 
         env.as_contract(&client.address, || {
             let mut campaign = crate::storage::get_campaign(&env, id).unwrap();
+            campaign.amount_raised = 1000;
             campaign.effective_amount_raised = 800;
             crate::storage::set_campaign(&env, id, &campaign);
         });

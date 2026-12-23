@@ -333,8 +333,8 @@ pub(crate) fn rescue_stranded_tokens(
     // #1482: only the part of the balance that exceeds the tokens owed to
     // campaigns in this currency is truly stranded. This holds whether or not
     // the token is still allowlisted, so delisting cannot expose live balances.
-    let balance = soroban_sdk::token::Client::new(env, &token)
-        .balance(&env.current_contract_address());
+    let balance =
+        soroban_sdk::token::Client::new(env, &token).balance(&env.current_contract_address());
     let excess = balance.saturating_sub(crate::storage::get_token_liability(env, &token));
     if amount > excess {
         return Err(Error::ValidationFailed);

@@ -522,10 +522,10 @@ fn test_withdrawal_with_revenue_share_in_campaign_currency() {
     params.revenue_share_percentage = 50;
 
     let id = client.create_campaign_with_token(&params, &usdc);
+    client.vote_on_campaign(&id, &contributor1, &true);
     client.verify_campaign(&id);
     client.contribute(&id, &contributor1, &5000);
 
-    client.vote_on_campaign(&id, &contributor1, &true);
     // `withdraw_funds` requires the deadline to have passed (#854).
     advance_past_deadline(&env, &client, id);
     client.withdraw_funds(&id);

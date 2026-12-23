@@ -136,7 +136,6 @@ fn test_anomaly_rejects_burst() {
         String::from_str(&env, "Burst Test"),
         String::from_str(&env, "Testing burst"),
         3000, // Keep the campaign below its goal while testing the burst guard
-        2_000, // Low enough that a 1_100 contribution crosses the 50% burst-check line
         30,
         Category::Educator,
         false,
@@ -152,7 +151,7 @@ fn test_anomaly_rejects_burst() {
     for _ in 0..10 {
         client.contribute(&campaign_id, &contributor1, &10);
     }
-    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 2_600);
+    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_700);
 
     // The 11th contribution should push block_count to 11 > AUTO_PAUSE_BURST_THRESHOLD (10).
     let res = client.try_contribute(&campaign_id, &contributor1, &10);
@@ -162,7 +161,7 @@ fn test_anomaly_rejects_burst() {
     );
     // Rejected, not paused: no code path sets AutoPaused.
     assert!(!client.is_paused());
-    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 2_600);
+    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_700);
 
     client.unpause();
 
@@ -178,7 +177,7 @@ fn test_anomaly_rejects_burst() {
     });
 
     client.contribute(&campaign_id, &contributor1, &10);
-    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 2_610);
+    assert_eq!(client.get_contribution(&campaign_id, &contributor1), 1_710);
 }
 
 #[test]

@@ -219,16 +219,11 @@ mod tests {
             0i128,
         ));
 
-        let events_before = env.events().all().len();
         client.save_campaign(&user, &id);
         let events_after = env.events().all().len();
 
         // Exactly one event should have been emitted
-        assert_eq!(
-            events_after - events_before,
-            1,
-            "save_campaign must emit exactly 1 event"
-        );
+        assert_eq!(events_after, 1, "save_campaign must emit exactly 1 event");
 
         let events = env.events().all();
         let last_event = events.last().unwrap();
@@ -267,14 +262,12 @@ mod tests {
 
         client.save_campaign(&user, &id);
 
-        let events_before = env.events().all().len();
         client.remove_saved_campaign(&user, &id);
         let events_after = env.events().all().len();
 
         // Exactly one event should have been emitted
         assert_eq!(
-            events_after - events_before,
-            1,
+            events_after, 1,
             "remove_saved_campaign must emit exactly 1 event"
         );
 
@@ -393,7 +386,10 @@ mod tests {
 
         let cancelled_id = 1;
         client.cancel_campaign(&cancelled_id);
-        assert_eq!(client.get_saved_campaigns_count(&user), MAX_BOOKMARKS_PER_WALLET - 1);
+        assert_eq!(
+            client.get_saved_campaigns_count(&user),
+            MAX_BOOKMARKS_PER_WALLET - 1
+        );
 
         let replacement_id = MAX_BOOKMARKS_PER_WALLET + 1;
         client.save_campaign(&user, &replacement_id);
@@ -406,8 +402,8 @@ mod tests {
             crate::storage::get_saved_campaigns(&env, &user)
         });
         assert_eq!(raw_saved.len(), MAX_BOOKMARKS_PER_WALLET);
-        assert!(!raw_saved.contains(&cancelled_id));
-        assert!(raw_saved.contains(&replacement_id));
+        assert!(!raw_saved.contains(cancelled_id));
+        assert!(raw_saved.contains(replacement_id));
     }
 
     #[test]

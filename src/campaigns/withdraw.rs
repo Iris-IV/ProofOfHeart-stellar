@@ -9,9 +9,9 @@ use crate::storage::{
     bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_fee_recipient,
     get_campaign_milestones, get_campaign_reserve, get_campaign_token, get_campaign_vesting,
     get_platform_fee, get_total_raised_global, get_withdraw_release_delay_days,
-    get_withdraw_reserve_percentage, remove_emergency_withdrawal, set_campaign, set_campaign_reserve,
-    set_total_raised_global, set_withdraw_release_delay_days, set_withdraw_reserve_percentage,
-    sub_token_liability,
+    get_withdraw_reserve_percentage, remove_emergency_withdrawal, set_campaign,
+    set_campaign_reserve, set_total_raised_global, set_withdraw_release_delay_days,
+    set_withdraw_reserve_percentage, sub_token_liability,
 };
 use crate::types::CampaignReserve;
 
@@ -133,7 +133,9 @@ pub(crate) fn withdraw_funds(env: &Env, campaign_id: u32) -> Result<(), Error> {
     sub_token_liability(
         env,
         &get_campaign_token(env, campaign_id),
-        fee_amount.checked_add(creator_amount).ok_or(Error::Overflow)?,
+        fee_amount
+            .checked_add(creator_amount)
+            .ok_or(Error::Overflow)?,
     );
 
     // #964: persist the payout marker before any token transfer. Previously

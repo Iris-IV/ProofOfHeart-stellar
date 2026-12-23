@@ -89,19 +89,15 @@ fn stale_proposal_is_cleared_after_creator_withdraws() {
     client.withdraw_funds(&campaign_id);
     advance(&env, EMERGENCY_WITHDRAWAL_TIMELOCK_SECS);
 
-    // Execution refuses (funds already withdrawn) and must not remove the proposal itself.
+    // Execution refuses because withdraw_funds already cleared the stale proposal.
+    assert!(client.get_emergency_withdrawal(&campaign_id).is_none());
     assert_eq!(
         client
             .try_execute_emergency_withdrawal(&admin, &campaign_id)
             .unwrap_err()
             .unwrap(),
-        Error::FundsAlreadyWithdrawn
+        Error::ValidationFailed
     );
-    assert!(client.get_emergency_withdrawal(&campaign_id).is_some());
-
-    // The cleanup entrypoint removes it, and returns Ok so the removal persists.
-    client.clear_stale_emergency_withdrawal(&admin, &campaign_id);
-    assert!(client.get_emergency_withdrawal(&campaign_id).is_none());
 }
 
 #[test]
@@ -126,11 +122,38 @@ fn clear_refuses_a_proposal_that_is_still_executable() {
 
 // ── #1495: cancellation penalty is a debt, not a wallet pull ────────────────
 
+fn underfunded_campaign(
+    env: &Env,
+    client: &ProofOfHeartClient<'_>,
+    creator: &Address,
+    contributor: &Address,
+    token_admin: &TokenAdminClient<'_>,
+    amount: i128,
+) -> u32 {
+    token_admin.mint(contributor, &amount);
+    let next_id = client.get_campaign_count() + 1;
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(env, &format!("Regression Campaign {next_id}")),
+        String::from_str(env, "Regression fixture"),
+        amount * 2,
+        30,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, contributor, &amount);
+    campaign_id
+}
+
 #[test]
 fn creator_with_zero_balance_can_cancel_and_refunds_are_whole() {
     let (env, admin, creator, contributor, _c2, token, token_admin, client) = setup_env();
     client.set_cancellation_penalty_bps(&admin, &500);
-    let campaign_id = funded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
+    let campaign_id =
+        underfunded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
     let creator_balance = token.balance(&creator);
     assert_eq!(creator_balance, 0);
 
@@ -151,7 +174,8 @@ fn creator_with_zero_balance_can_cancel_and_refunds_are_whole() {
 fn creator_settles_penalty_debt_from_its_own_balance() {
     let (env, admin, creator, contributor, _c2, token, token_admin, client) = setup_env();
     client.set_cancellation_penalty_bps(&admin, &500);
-    let campaign_id = funded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
+    let campaign_id =
+        underfunded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
     client.cancel_campaign(&campaign_id);
 
     // 5% of 1_000 raised is 50 owed.
@@ -170,7 +194,8 @@ fn creator_settles_penalty_debt_from_its_own_balance() {
 fn settling_is_partial_when_the_creator_balance_is_short() {
     let (env, admin, creator, contributor, _c2, token, token_admin, client) = setup_env();
     client.set_cancellation_penalty_bps(&admin, &500);
-    let campaign_id = funded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
+    let campaign_id =
+        underfunded_campaign(&env, &client, &creator, &contributor, &token_admin, 1_000);
     client.cancel_campaign(&campaign_id);
 
     token_admin.mint(&creator, &20);

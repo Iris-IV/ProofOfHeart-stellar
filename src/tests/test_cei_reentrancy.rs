@@ -133,6 +133,7 @@ fn campaign_with_revenue_pool_and_recording_token<'a>(
     let recorder_id = env.register(RecordingToken, ());
     env.as_contract(&client.address, || {
         storage::set_token(env, &recorder_id);
+        storage::set_campaign_token(env, campaign_id, &recorder_id);
     });
 
     (campaign_id, RecordingTokenClient::new(env, &recorder_id))

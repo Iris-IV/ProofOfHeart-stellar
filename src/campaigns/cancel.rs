@@ -8,11 +8,11 @@ use crate::lifecycle::{
 };
 use crate::milestones::has_claimed_milestone;
 use crate::storage::{
-    bump_instance_ttl, decrement_active_campaign_count, get_campaign_token,
-    get_cancellation_penalty_bps, get_penalty_debt, get_revenue_pool, get_total_raised_global,
-    increment_cancelled_campaign_count, remove_creator_title_index, remove_top_contributor,
-    remove_voting_state, set_campaign, set_penalty_debt, set_revenue_pool,
-    set_total_raised_global,
+    bump_instance_ttl, decrement_active_campaign_count, get_admin, get_campaign_token,
+    get_cancellation_penalty_bps, get_emergency_withdrawal, get_penalty_debt, get_revenue_pool,
+    get_total_raised_global, increment_cancelled_campaign_count, remove_creator_title_index,
+    remove_emergency_withdrawal, remove_top_contributor, remove_voting_state, set_campaign,
+    set_penalty_debt, set_revenue_pool, set_total_raised_global, sub_token_liability,
 };
 use crate::types::Campaign;
 
@@ -115,12 +115,12 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     //
     // claim_refund skips the total_raised_global decrement for cancelled
     // campaigns to avoid double-counting.
-    if campaign.amount_raised > 0 {
+    if campaign.effective_amount_raised > 0 {
         let total = get_total_raised_global(env);
         set_total_raised_global(
             env,
             total
-                .checked_sub(campaign.amount_raised)
+                .checked_sub(campaign.effective_amount_raised)
                 .ok_or(Error::Overflow)?,
         );
     }
@@ -159,7 +159,11 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     campaign.set_cancelled(true);
     campaign.set_active(false);
     set_campaign(env, campaign_id, &campaign);
-    remove_creator_title_index(env, &campaign.creator, &crate::storage::hash_text(env, &campaign.title));
+    remove_creator_title_index(
+        env,
+        &campaign.creator,
+        &crate::storage::hash_text(env, &campaign.title),
+    );
     remove_voting_state(env, campaign_id);
     // #863: a cancelled campaign is terminal and every contribution to it is
     // refundable, so there is no winner to report. Clear the marker here —
@@ -262,12 +266,12 @@ pub(crate) fn admin_cancel_campaign(
 
     // #818: Same upfront decrement as creator cancel — global stat must not be
     // overstated while unclaimed refunds exist.
-    if campaign.amount_raised > 0 {
+    if campaign.effective_amount_raised > 0 {
         let total = get_total_raised_global(env);
         set_total_raised_global(
             env,
             total
-                .checked_sub(campaign.amount_raised)
+                .checked_sub(campaign.effective_amount_raised)
                 .ok_or(Error::Overflow)?,
         );
     }
@@ -276,7 +280,11 @@ pub(crate) fn admin_cancel_campaign(
     campaign.set_cancelled(true);
     campaign.set_active(false);
     set_campaign(env, campaign_id, &campaign);
-    remove_creator_title_index(env, &campaign.creator, &crate::storage::hash_text(env, &campaign.title));
+    remove_creator_title_index(
+        env,
+        &campaign.creator,
+        &crate::storage::hash_text(env, &campaign.title),
+    );
     remove_voting_state(env, campaign_id);
     // #863: same terminal-state cleanup as creator cancel — an admin-cancelled
     // campaign has no winner either.

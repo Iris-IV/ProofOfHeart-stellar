@@ -162,7 +162,10 @@ fn test_category_duration_cap_bounds_extensions() {
     // 30 + 10 = 40 fits exactly and changes only the deadline state.
     client.extend_campaign_deadline(&id, &10);
     let extended = client.get_campaign(&id);
-    assert_eq!(extended.deadline, initial.deadline + 10 * crate::SECONDS_PER_DAY);
+    assert_eq!(
+        extended.deadline,
+        initial.deadline + 10 * crate::SECONDS_PER_DAY
+    );
     assert!(extended.deadline_extended);
     assert_eq!(token.balance(&client.address), initial_balance);
 }
@@ -279,6 +282,7 @@ fn test_update_campaign_still_rejects_edits_after_verification() {
 fn test_contribution_at_exact_deadline_is_accepted() {
     let (env, _admin, creator, contributor1, _, _token, token_admin, client) = setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &1000);
 
     let campaign_before = client.get_campaign(&id);
@@ -298,6 +302,7 @@ fn test_contribution_at_exact_deadline_is_accepted() {
 fn test_contribution_after_deadline_is_rejected() {
     let (env, _admin, creator, contributor1, _, _token, token_admin, client) = setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &1000);
 
     let campaign_before = client.get_campaign(&id);
@@ -319,6 +324,7 @@ fn test_multiple_contributions_before_deadline_all_accepted() {
     let (env, _admin, creator, contributor1, contributor2, _token, token_admin, client) =
         setup_env();
     let id = campaign(&env, &creator, &client, 30);
+    client.verify_campaign(&id);
     token_admin.mint(&contributor1, &2000);
     token_admin.mint(&contributor2, &2000);
 
@@ -330,14 +336,14 @@ fn test_multiple_contributions_before_deadline_all_accepted() {
     client.contribute(&id, &contributor1, &500);
     assert_eq!(client.get_contribution(&id, &contributor1), 500);
 
-    // Second contribution at the deadline boundary
+    // Second contribution at the deadline boundary (500 + 400 <= 1000 funding goal)
     env.ledger().with_mut(|l| l.timestamp = deadline);
-    client.contribute(&id, &contributor2, &700);
-    assert_eq!(client.get_contribution(&id, &contributor2), 700);
+    client.contribute(&id, &contributor2, &400);
+    assert_eq!(client.get_contribution(&id, &contributor2), 400);
 
     // Both contributions should be registered
     assert_eq!(client.get_contribution(&id, &contributor1), 500);
-    assert_eq!(client.get_contribution(&id, &contributor2), 700);
+    assert_eq!(client.get_contribution(&id, &contributor2), 400);
 }
 
 /// Verification freeze persists across deadline extensions.

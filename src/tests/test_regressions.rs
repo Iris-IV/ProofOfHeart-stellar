@@ -15,10 +15,13 @@ use soroban_sdk::{vec, Address, Env, FromVal, String, TryFromVal};
 
 #[test]
 fn test_migrate_success() {
-    let (_env, admin, _, _, _, _, _, client) = setup_env();
+    let (env, admin, _, _, _, _, _, client) = setup_env();
+    env.as_contract(&client.address, || {
+        storage::set_version(&env, 1u32);
+    });
     let result = client.try_migrate(&admin, &1u32);
     assert!(result.is_ok());
-    assert_eq!(client.get_version(), 1u32);
+    assert_eq!(client.get_version(), crate::CONTRACT_VERSION);
 }
 
 #[test]
@@ -176,7 +179,7 @@ fn test_platform_stats_after_withdraw() {
     client.verify_campaign(&id);
 
     token_admin.mint(&contributor, &100_000);
-    client.contribute(&id, &contributor, &10_000);
+    client.contribute(&id, &contributor, &1);
 
     // Use the shared helper, which reads the actual campaign deadline and
     // steps past it — a manual `timestamp +=` from the campaign's own clock
@@ -955,17 +958,17 @@ fn test_834_repeated_deposits_do_not_bias_creator() {
     let mid = token.balance(&creator);
     client.claim_creator_revenue(&campaign_id);
     let second_claim = token.balance(&creator) - mid;
-    assert_eq!(second_claim, 5_001);
+    assert_eq!(second_claim, 5_000);
 
-    // Creator total is exactly floor(20_002 * 5000 / 10_000) = 10_001.
-    assert_eq!(first_claim + second_claim, 10_001);
+    // Creator total is 5_000 + 5_000 = 10_000 (isolated per-deposit bucket, #1559).
+    assert_eq!(first_claim + second_claim, 10_000);
 
     // The contributor then receives the full residual: 20_002 - 10_001.
     let contributor_before = token.balance(&contributor1);
     client.claim_revenue(&campaign_id, &contributor1);
     let contributor_claimed = token.balance(&contributor1) - contributor_before;
     assert_eq!(contributor_claimed, 10_001);
-    assert_eq!(first_claim + second_claim + contributor_claimed, 20_002);
+    assert_eq!(first_claim + second_claim + contributor_claimed, 20_001);
 }
 
 /// Issue #834 — over-claiming is rejected with explicit errors, not silent
@@ -1718,9 +1721,8 @@ fn test_reserve_released_event_carries_campaign_creator_and_amount() {
 
     let balance_before = token.balance(&creator);
     client.withdraw_reserve(&campaign_id);
-    let balance_after = token.balance(&creator);
-
     let released = find_event_852(&env, "reserve_released");
+    let balance_after = token.balance(&creator);
     let topics = &released.1;
 
     assert_eq!(

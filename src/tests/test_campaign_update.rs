@@ -166,7 +166,6 @@ fn test_update_campaign_description_success() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
 
     let new_desc = String::from_str(&env, "Updated description with more detail");
     assert!(client
@@ -193,7 +192,6 @@ fn test_update_campaign_description_rejects_cancelled() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
     client.cancel_campaign(&campaign_id);
 
     let res =
@@ -244,7 +242,6 @@ fn test_campaign_ownership_transfer_flow() {
         0,
         0i128,
     ));
-    let _ = client.try_verify_campaign(&campaign_id);
 
     client.initiate_campaign_transfer(&campaign_id, &new_creator);
     let campaign = client.get_campaign(&campaign_id);
@@ -367,7 +364,7 @@ fn test_campaign_transfer_rejected_for_terminal_campaigns() {
     ));
     client.verify_campaign(&withdrawn_campaign_id);
     client.contribute(&withdrawn_campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&withdrawn_campaign_id);
+    withdraw_after_deadline(&env, &client, withdrawn_campaign_id);
 
     let res = client.try_initiate_campaign_transfer(&withdrawn_campaign_id, &contributor1);
     assert_eq!(res.unwrap_err().unwrap(), Error::CampaignNotActive);
@@ -393,6 +390,7 @@ fn test_initiate_campaign_transfer_emits_expiry() {
 
     let before = env.ledger().timestamp();
     client.initiate_campaign_transfer(&campaign_id, &contributor1);
+    let events = env.events().all();
 
     let campaign = client.get_campaign(&campaign_id);
     assert_eq!(
@@ -400,7 +398,6 @@ fn test_initiate_campaign_transfer_emits_expiry() {
         before + crate::TRANSFER_EXPIRY_SECS
     );
 
-    let events = env.events().all();
     let last_event = events.last().unwrap();
     // Event payload: (new_creator, expiry)
     let payload: (Address, u64) = soroban_sdk::FromVal::from_val(&env, &last_event.2);
@@ -576,7 +573,10 @@ fn test_cancel_campaign_transfer_emits_creator() {
     let topics = cancel_event.1;
     assert_eq!(topics.len(), 3);
     let topic_str = String::try_from_val(&env, &topics.get(0).unwrap()).unwrap();
-    assert_eq!(topic_str, String::from_str(&env, "campaign_transfer_cancelled"));
+    assert_eq!(
+        topic_str,
+        String::from_str(&env, "campaign_transfer_cancelled")
+    );
 
     // Verify the creator is included in the event topics
     let creator_in_topics = topics.get(2);
@@ -630,7 +630,7 @@ fn test_cancel_campaign_after_withdrawal_is_terminal() {
     ));
     client.verify_campaign(&campaign_id);
     client.contribute(&campaign_id, &contributor1, &1000);
-    client.withdraw_funds(&campaign_id);
+    withdraw_after_deadline(&env, &client, campaign_id);
 
     let campaign = client.get_campaign(&campaign_id);
     assert!(campaign.funds_withdrawn());
@@ -660,10 +660,14 @@ fn test_update_description_after_contribution() {
     client.contribute(&campaign_id, &contributor1, &500);
 
     let new_desc = String::from_str(&env, "New Description After Contribution");
-    client.update_campaign_description(&campaign_id, &new_desc);
+    let res = client.try_update_campaign_description(&campaign_id, &new_desc);
+    assert_eq!(res.unwrap_err().unwrap(), Error::CampaignAlreadyVerified);
 
     let campaign = client.get_campaign(&campaign_id);
-    assert_eq!(campaign.description, new_desc);
+    assert_eq!(
+        campaign.description,
+        String::from_str(&env, "Old Description")
+    );
 }
 
 #[test]
@@ -881,7 +885,11 @@ fn test_update_campaign_emits_event_when_only_title_changes() {
     ));
 
     let new_title = String::from_str(&env, "New Title");
-    client.update_campaign(&campaign_id, &new_title, &String::from_str(&env, "Stable Description"));
+    client.update_campaign(
+        &campaign_id,
+        &new_title,
+        &String::from_str(&env, "Stable Description"),
+    );
 
     let events = env.events().all();
     let last_event = events.last().unwrap();
@@ -994,11 +1002,8 @@ fn test_update_campaign_rejects_title_too_long() {
     ));
 
     let long_title = String::from_str(&env, &"A".repeat(101));
-    let res = client.try_update_campaign(
-        &campaign_id,
-        &long_title,
-        &String::from_str(&env, "Desc"),
-    );
+    let res =
+        client.try_update_campaign(&campaign_id, &long_title, &String::from_str(&env, "Desc"));
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
@@ -1019,11 +1024,8 @@ fn test_update_campaign_rejects_description_too_long() {
     ));
 
     let long_desc = String::from_str(&env, &"B".repeat(1001));
-    let res = client.try_update_campaign(
-        &campaign_id,
-        &String::from_str(&env, "Title"),
-        &long_desc,
-    );
+    let res =
+        client.try_update_campaign(&campaign_id, &String::from_str(&env, "Title"), &long_desc);
     assert_eq!(res.unwrap_err().unwrap(), Error::ValidationFailed);
 }
 
@@ -1050,4 +1052,125 @@ fn test_update_campaign_rejects_for_cancelled_campaign() {
         &String::from_str(&env, "New Desc"),
     );
     assert_eq!(res.unwrap_err().unwrap(), Error::CampaignNotActive);
+}
+
+#[test]
+fn test_extend_campaign_deadline_enforces_category_duration_cap() {
+    let (env, admin, creator, contributor1, _, token, token_admin, client) = setup_env();
+    token_admin.mint(&contributor1, &1_000);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Category Cap Extension"),
+        String::from_str(&env, "Testing category duration cap on deadline extensions"),
+        1_000,
+        60,
+        Category::Learner,
+        false,
+        0,
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &400);
+
+    let initial_campaign = client.get_campaign(&campaign_id);
+    let initial_deadline = initial_campaign.deadline;
+    assert_eq!(initial_campaign.amount_raised, 400);
+    assert!(!initial_campaign.deadline_extended);
+    assert_eq!(token.balance(&client.address), 400);
+    assert_eq!(token.balance(&contributor1), 600);
+    assert_eq!(token.balance(&creator), 0);
+
+    // Cap the Learner category at 75 days total (15 days of headroom beyond the 60-day base).
+    client.set_category_duration_cap(&admin, &Category::Learner, &75u64);
+
+    // Adding 16 days is within MAX_EXTENSION_DAYS (30) but exceeds the 75-day category cap (76 > 75).
+    let over_cap = client.try_extend_campaign_deadline(&campaign_id, &16u64);
+    assert_eq!(over_cap.unwrap_err().unwrap(), Error::InvalidDuration);
+
+    // Rejected extension must leave campaign state and token balances unchanged.
+    let after_reject = client.get_campaign(&campaign_id);
+    assert_eq!(after_reject.deadline, initial_deadline);
+    assert!(!after_reject.deadline_extended);
+    assert_eq!(after_reject.amount_raised, 400);
+    assert_eq!(token.balance(&client.address), 400);
+    assert_eq!(token.balance(&contributor1), 600);
+    assert_eq!(token.balance(&creator), 0);
+
+    // Adding exactly 15 days reaches the 75-day category cap and must succeed.
+    client.extend_campaign_deadline(&campaign_id, &15u64);
+
+    let after_extend = client.get_campaign(&campaign_id);
+    let expected_deadline = initial_deadline + 15 * crate::SECONDS_PER_DAY;
+    assert_eq!(after_extend.deadline, expected_deadline);
+    assert!(after_extend.deadline_extended);
+    assert_eq!(after_extend.amount_raised, 400);
+    assert_eq!(token.balance(&client.address), 400);
+    assert_eq!(token.balance(&contributor1), 600);
+    assert_eq!(token.balance(&creator), 0);
+
+    // A second extension is rejected as one-shot even for 1 day, with state and balances intact.
+    let second = client.try_extend_campaign_deadline(&campaign_id, &1u64);
+    assert_eq!(second.unwrap_err().unwrap(), Error::DeadlineAlreadyExtended);
+
+    let final_campaign = client.get_campaign(&campaign_id);
+    assert_eq!(final_campaign.deadline, expected_deadline);
+    assert!(final_campaign.deadline_extended);
+    assert_eq!(final_campaign.amount_raised, 400);
+    assert_eq!(token.balance(&client.address), 400);
+    assert_eq!(token.balance(&contributor1), 600);
+    assert_eq!(token.balance(&creator), 0);
+}
+
+#[test]
+fn test_extend_campaign_deadline_enforces_per_call_extension_bounds() {
+    let (env, admin, creator, contributor1, _, token, token_admin, client) = setup_env();
+    token_admin.mint(&contributor1, &500);
+
+    let campaign_id = client.create_campaign(&make_params(
+        creator.clone(),
+        String::from_str(&env, "Per-Call Bounds"),
+        String::from_str(&env, "Testing zero and MAX_EXTENSION_DAYS bounds"),
+        1_000,
+        30,
+        Category::Educator,
+        false,
+        0,
+        0i128,
+    ));
+    client.verify_campaign(&campaign_id);
+    client.contribute(&campaign_id, &contributor1, &250);
+    client.set_category_duration_cap(&admin, &Category::Educator, &90u64);
+
+    let initial_deadline = client.get_campaign(&campaign_id).deadline;
+
+    // 0 days and MAX_EXTENSION_DAYS + 1 must be rejected with ExtensionTooLong.
+    let zero_res = client.try_extend_campaign_deadline(&campaign_id, &0u64);
+    assert_eq!(zero_res.unwrap_err().unwrap(), Error::ExtensionTooLong);
+
+    let over_max =
+        client.try_extend_campaign_deadline(&campaign_id, &(crate::MAX_EXTENSION_DAYS + 1));
+    assert_eq!(over_max.unwrap_err().unwrap(), Error::ExtensionTooLong);
+
+    let after_rejects = client.get_campaign(&campaign_id);
+    assert_eq!(after_rejects.deadline, initial_deadline);
+    assert!(!after_rejects.deadline_extended);
+    assert_eq!(after_rejects.amount_raised, 250);
+    assert_eq!(token.balance(&client.address), 250);
+    assert_eq!(token.balance(&contributor1), 250);
+    assert_eq!(token.balance(&creator), 0);
+
+    // Extending by exactly MAX_EXTENSION_DAYS succeeds (30 + 30 = 60 <= 90-day category cap).
+    client.extend_campaign_deadline(&campaign_id, &crate::MAX_EXTENSION_DAYS);
+
+    let extended = client.get_campaign(&campaign_id);
+    assert_eq!(
+        extended.deadline,
+        initial_deadline + crate::MAX_EXTENSION_DAYS * crate::SECONDS_PER_DAY
+    );
+    assert!(extended.deadline_extended);
+    assert_eq!(extended.amount_raised, 250);
+    assert_eq!(token.balance(&client.address), 250);
+    assert_eq!(token.balance(&contributor1), 250);
+    assert_eq!(token.balance(&creator), 0);
 }
