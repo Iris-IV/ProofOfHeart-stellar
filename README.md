@@ -72,7 +72,7 @@ This repository contains the **Soroban smart contract** that powers the on-chain
 - **Fee Management** — Update the global platform fee or set a per-campaign fee override.
 - **Category Duration Caps** — Admin can set or remove per-category maximum campaign durations.
 - **Funding Goal Bounds** — Admin can override the global minimum and maximum funding goal.
-- **Admin Transfer** — Two-step admin handover: `initiate_admin_transfer` → `accept_admin_transfer`.
+- **Admin Transfer** — Two-step admin handover: `initiate_admin_transfer` → `accept_admin_transfer`. The legacy `update_admin` alias is deprecated and will be removed in the next breaking release; integrations should call `initiate_admin_transfer`.
 - **Token Migration** — Two-step platform token change: `propose_token_update` → `accept_token_update`.
 - **Contract Migration** — `migrate` advances the stored contract version with version-guard safety.
 
