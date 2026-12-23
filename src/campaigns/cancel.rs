@@ -115,12 +115,12 @@ pub(crate) fn cancel_campaign(env: &Env, campaign_id: u32) -> Result<(), Error> 
     //
     // claim_refund skips the total_raised_global decrement for cancelled
     // campaigns to avoid double-counting.
-    if campaign.amount_raised > 0 {
+    if campaign.effective_amount_raised > 0 {
         let total = get_total_raised_global(env);
         set_total_raised_global(
             env,
             total
-                .checked_sub(campaign.amount_raised)
+                .checked_sub(campaign.effective_amount_raised)
                 .ok_or(Error::Overflow)?,
         );
     }
@@ -266,12 +266,12 @@ pub(crate) fn admin_cancel_campaign(
 
     // #818: Same upfront decrement as creator cancel — global stat must not be
     // overstated while unclaimed refunds exist.
-    if campaign.amount_raised > 0 {
+    if campaign.effective_amount_raised > 0 {
         let total = get_total_raised_global(env);
         set_total_raised_global(
             env,
             total
-                .checked_sub(campaign.amount_raised)
+                .checked_sub(campaign.effective_amount_raised)
                 .ok_or(Error::Overflow)?,
         );
     }

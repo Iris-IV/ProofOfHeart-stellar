@@ -1141,8 +1141,10 @@ Admin: withdraws a pending admin nomination.
 update_admin(new_admin: Address) -> Result<(), Error>
 ```
 
-Legacy alias for `initiate_admin_transfer` using the stored admin. Starts
-a two-step transfer; `new_admin` must still call `accept_admin_transfer`.
+Deprecated legacy alias for `initiate_admin_transfer` using the stored
+admin. Starts a two-step transfer; `new_admin` must still call
+`accept_admin_transfer`. Use `initiate_admin_transfer` instead. This
+compatibility entrypoint will be removed in the next breaking release.
 
 - **Auth:** stored `admin` — legacy shim, initiates a 2-step transfer via `initiate_admin_transfer` (per [AUTHORIZATION.md](AUTHORIZATION.md))
 - **Errors:** returns `Result<_, Error>`; see `src/errors.rs` for the full code list.

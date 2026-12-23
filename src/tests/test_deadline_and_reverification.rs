@@ -162,7 +162,10 @@ fn test_category_duration_cap_bounds_extensions() {
     // 30 + 10 = 40 fits exactly and changes only the deadline state.
     client.extend_campaign_deadline(&id, &10);
     let extended = client.get_campaign(&id);
-    assert_eq!(extended.deadline, initial.deadline + 10 * crate::SECONDS_PER_DAY);
+    assert_eq!(
+        extended.deadline,
+        initial.deadline + 10 * crate::SECONDS_PER_DAY
+    );
     assert!(extended.deadline_extended);
     assert_eq!(token.balance(&client.address), initial_balance);
 }
